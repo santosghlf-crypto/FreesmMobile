@@ -10,11 +10,11 @@ index 7bbcef8..e8ec7f4 100644
 +.gradle-local/
 diff --git a/MOBILE.md b/MOBILE.md
 new file mode 100644
-index 0000000..78b1a9e
+index 0000000..c9ae40a
 --- /dev/null
 +++ b/MOBILE.md
-@@ -0,0 +1,62 @@
-+# Freesm Mobile — integração Android experimental (0.1-alpha)
+@@ -0,0 +1,80 @@
++# Freesm Mobile — integração Android experimental (0.2-alpha)
 +
 +Fork não oficial de DroidNative beta-0.1
 +(`fa591010d6e33adbf5a79178b874fd4abdc58931`) para Minecraft Java ARM64.
@@ -22,10 +22,28 @@ index 0000000..78b1a9e
 +O APK tem ID separado `app.freesmmobile`; não substitui DroidNative nem outro
 +launcher e não importa/apaga mundos ou credenciais automaticamente.
 +
++## Arquitetura da versão 0.2
++A tela principal Android segue a ideia de launcher móvel do Zalith Launcher 2
++(https://github.com/ZalithLauncher/ZalithLauncher2), mas é uma implementação
++original em Compose. DroidNative é a camada Linux/Wayland. Os arquivos
++`instance.cfg` e `mmc-pack.json` usam o formato Freesm 3.0.0, e
++`--launch <instance-id>` entrega download/resolução/inicialização ao motor Freesm.
++O catálogo usa o próprio endpoint de metadados do Freesm.
++
++Funcionalidades Android desta etapa: criação e listagem de instâncias; seleção
++Minecraft/NeoForge/Fabric/Forge/Quilt com metadados do Freesm; RAM por instância
++na criação; seleção de renderizador e resolução; importação e toggle de JAR
++local sem sobrescrever; touch layout editável e GameSir remapeável. Contas e
++importação de modpack remoto ainda usam o motor Freesm avançado; não são
++implementados como telas nativas nesta etapa. Isso não é uma réplica integral
++do Zalith nem garante suporte a todas as versões do Minecraft.
++
 +## Alterações
 +- Instalação automática no Linux Void ARM64: OpenJDK 21, GLFW 3.4 do sistema,
 +  Freesm portable de origem oficial, Zink/Turnip e Wayland.
 +- Instâncias novas recebem preset leve: 6 chunks, simulação 5, VSync desligado, limite 120 FPS. Configurações existentes nunca sobrescritas.
++- Seletor independente do jogo: Zink/Turnip, VirGL, GL4ES legado, LLVMpipe CPU e automático. Só Zink foi validado no telefone; os demais são experimentais.
++- Instalador repete até duas vezes falhas transitórias de download XBPS, sem desativar assinaturas.
 +- Perfil inicial Freesm configurado para Java 21 e GLFW nativo, wrapper para
 +  Wayland sem DISPLAY X11. Reinstalação não sobrescreve configuração/instâncias.
 +- Tela inicial dedicada a Minecraft; 50%, 75%, 100% de resolução de janela do
@@ -77,7 +95,7 @@ index 0000000..78b1a9e
 +https://github.com/FreesmTeam/FreesmLauncher/tree/3.0.0
 +Não há código extraído de Mojo ou DroidDeck nesta primeira versão.
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index bcca064..1eee936 100644
+index bcca064..846687e 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -81,7 +81,7 @@ val extraXbpsKey = tasks.register<ExtraXbpsKey>("extraXbpsKey") {
@@ -102,10 +120,11 @@ index bcca064..1eee936 100644
  
      defaultConfig {
 -        applicationId = "app.droidnative"
-+        applicationId = "app.freesmmobile"
-         versionCode = 1
+-        versionCode = 1
 -        versionName = "0.1-beta"
-+        versionName = "0.1-alpha"
++        applicationId = "app.freesmmobile"
++        versionCode = 2
++        versionName = "0.2-alpha"
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
          buildConfigField("String", "XBPS_REPO", "\"$xbpsRepo\"")
          ndk {
@@ -126,6 +145,14 @@ index bcca064..1eee936 100644
          cmake {
              path = file("src/main/cpp/CMakeLists.txt")
              version = "4.1.2"
+@@ -194,6 +196,7 @@ dependencies {
+     implementation(libs.tukaani.xz)
+ 
+     testImplementation(libs.junit)
++    testImplementation("org.json:json:20240303")
+ 
+     androidTestImplementation(libs.junit)
+     androidTestImplementation(libs.androidx.test.runner)
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
 index 4ffd2e6..0455670 100644
 --- a/app/src/main/AndroidManifest.xml
@@ -150,10 +177,10 @@ index 4ffd2e6..0455670 100644
  
 diff --git a/app/src/main/assets/guest/freesm-install.sh b/app/src/main/assets/guest/freesm-install.sh
 new file mode 100644
-index 0000000..f19a354
+index 0000000..96c4ff6
 --- /dev/null
 +++ b/app/src/main/assets/guest/freesm-install.sh
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,101 @@
 +#!/bin/sh
 +# Unofficial mobile integration for Freesm Launcher 3.0.0. Installs once.
 +set -eu
@@ -192,13 +219,32 @@ index 0000000..f19a354
 +UserAskedAboutAutomaticJavaDownload=true
 +UseNativeGLFW=true
 +CustomGLFWPath=$GLFW
-+WrapperCommand=env -u DISPLAY XDG_SESSION_TYPE=wayland dn-gl zink
++WrapperCommand=$HOME/.local/bin/freesm-game
 +PreLaunchCommand=$HOME/.local/bin/freesm-game-defaults
 +MinMemAlloc=512
 +MaxMemAlloc=3072
 +UseZink=false
 +EOF
++else
++    # Migrate only the exact shipped alpha-1 default; preserve manual wrappers.
++    sed -i "s|^WrapperCommand=env -u DISPLAY XDG_SESSION_TYPE=wayland dn-gl zink$|WrapperCommand=$HOME/.local/bin/freesm-game|" "$DATA/freesmlauncher.cfg"
 +fi
++cat > "$HOME/.local/bin/freesm-game" <<'EOF'
++#!/bin/sh
++# Game-only renderer; Qt remains on the previously working Zink backend.
++set -eu
++renderer=zink
++if [ -r "$HOME/.local/share/freesm-mobile/renderer" ]; then
++    IFS= read -r renderer < "$HOME/.local/share/freesm-mobile/renderer" || true
++fi
++case "$renderer" in
++    zink|virgl|gl4es|llvmpipe|auto) ;;
++    *) renderer=zink ;;
++esac
++echo "[Freesm Mobile] renderer=$renderer" >&2
++exec env -u DISPLAY XDG_SESSION_TYPE=wayland dn-gl "$renderer" "$@"
++EOF
++chmod 755 "$HOME/.local/bin/freesm-game"
 +cat > "$HOME/.local/bin/freesm-mobile" <<'EOF'
 +#!/bin/sh
 +set -eu
@@ -251,10 +297,31 @@ index 0745094..20a6b9d 100644
 +fi
  echo "[setup-end]"
 diff --git a/app/src/main/assets/guest/setup.sh b/app/src/main/assets/guest/setup.sh
-index bbc39a3..4d11d3f 100644
+index bbc39a3..8eb4ea5 100644
 --- a/app/src/main/assets/guest/setup.sh
 +++ b/app/src/main/assets/guest/setup.sh
-@@ -22,7 +22,7 @@ PKGS="vulkan-loader mesa-dri mesa-vulkan-lavapipe Vulkan-Tools mesa-demos
+@@ -6,6 +6,20 @@ ARCH="$1"
+ 
+ log() { echo "[setup] $*"; }
+ 
++# Retry transient download/connectivity errors only, preserving XBPS signature
++# verification and its downloaded package cache. No infinite retry.
++xbps_retry() {
++    attempt=1
++    while :; do
++        if xbps-install "$@"; then return 0; else rc=$?; fi
++        case "$rc" in 14|101|104|110|111|113) ;; *) return "$rc" ;; esac
++        [ "$attempt" -lt 3 ] || return "$rc"
++        echo "[network] temporary download error ($rc), retry $attempt/2"
++        sleep "$((attempt * 4))"
++        attempt=$((attempt + 1))
++    done
++}
++
+ # Base packages: graphics stack, test tools, Flatpak prerequisites, and the
+ # default applications (terminal, file manager, text editor; more come from
+ # the Install tab). librsvg-utils renders SVG icons for the overview.
+@@ -22,7 +36,7 @@ PKGS="vulkan-loader mesa-dri mesa-vulkan-lavapipe Vulkan-Tools mesa-demos
  # box64/box86 run x86 programs through proot's binfmt emulation (AppImages,
  # Steam). 32-bit ARM has no Flathub builds.
  case "$ARCH" in
@@ -263,6 +330,311 @@ index bbc39a3..4d11d3f 100644
      armv7l) PKGS="$PKGS mesa-turnip-kgsl droidnative-tools gl4es box86" ;;
      x86_64) PKGS="$PKGS droidnative-tools gl4es flatpak" ;;
      i686) PKGS="$PKGS droidnative-tools gl4es" ;;
+@@ -50,9 +64,9 @@ id user >/dev/null 2>&1 || steps=$((steps + 1))
+ echo "[setup-steps] $steps"
+ 
+ log "updating xbps"
+-xbps-install -Sy xbps
++xbps_retry -Sy xbps
+ log "updating base system"
+-xbps-install -uy
++xbps_retry -uy
+ for p in $MISSING; do
+     if xbps-query "$p" >/dev/null 2>&1; then
+         log "$p already installed as a dependency"
+@@ -64,7 +78,7 @@ for p in $MISSING; do
+         continue
+     fi
+     log "installing $p"
+-    xbps-install -y "$p"
++    xbps_retry -y "$p"
+ done
+ 
+ # runit services (env/Services.kt runs runsvdir on /var/service). Void's
+diff --git a/app/src/main/kotlin/app/droidnative/LaunchActivity.kt b/app/src/main/kotlin/app/droidnative/LaunchActivity.kt
+index ce58786..163c6a5 100644
+--- a/app/src/main/kotlin/app/droidnative/LaunchActivity.kt
++++ b/app/src/main/kotlin/app/droidnative/LaunchActivity.kt
+@@ -50,6 +50,8 @@ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.text.font.FontFamily
+ import androidx.compose.ui.unit.dp
+ import app.droidnative.apps.DesktopEntry
++import app.droidnative.apps.FreesmInstances
++import app.droidnative.apps.validInstanceId
+ import app.droidnative.apps.LinuxApps
+ import app.droidnative.apps.Shortcuts
+ import app.droidnative.display.Compositor
+@@ -89,7 +91,12 @@ class LaunchActivity : ComponentActivity(), Compositor.Listener {
+         EnvController.refresh(this)
+         val state = EnvController.status.value.state
+         val apps = LinuxApps(this)
+-        val found = id?.let { apps.find(it) }
++        val baseEntry = id?.let { apps.find(it) }
++        val launchId = intent.getStringExtra(EXTRA_MINECRAFT_INSTANCE)
++        val found = if (baseEntry?.id == "freesm-mobile" && launchId != null) {
++            val selected = if (validInstanceId(launchId)) FreesmInstances(this).list().firstOrNull { it.id == launchId } else null
++            if (selected != null) baseEntry.copy(exec = baseEntry.exec + " --launch '" + selected.id + "'", name = selected.name) else null
++        } else baseEntry
+         if (found == null || state == EnvController.State.NOT_INSTALLED ||
+             state == EnvController.State.INSTALLING) {
+             // Uninstalled app, or the environment needs the main screen first
+@@ -215,6 +222,7 @@ class LaunchActivity : ComponentActivity(), Compositor.Listener {
+ 
+     companion object {
+         private const val TAG = "dn-launch"
++        private const val EXTRA_MINECRAFT_INSTANCE = "app.freesmmobile.extra.INSTANCE"
+         private const val SLOW_MS = 15_000L
+         private const val HANDOVER_MS = 5_000L
+         private const val LOG_TAIL = 64 * 1024
+@@ -280,6 +288,14 @@ class LaunchActivity : ComponentActivity(), Compositor.Listener {
+             context.startActivity(intent)
+         }
+ 
++        fun startMinecraft(context: Context, entry: DesktopEntry, instanceId: String) {
++            require(entry.id == "freesm-mobile" && validInstanceId(instanceId))
++            val intent = Intent(Intent.ACTION_VIEW, Shortcuts.uri(entry), context, LaunchActivity::class.java)
++                .putExtra(EXTRA_MINECRAFT_INSTANCE, instanceId)
++            if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++            context.startActivity(intent)
++        }
++
+         /** The end of a log, enough to see why a program failed. */
+         private fun readTail(f: File): String = runCatching {
+             f.inputStream().use { input ->
+diff --git a/app/src/main/kotlin/app/droidnative/MainActivity.kt b/app/src/main/kotlin/app/droidnative/MainActivity.kt
+index 5c02a82..e21fe59 100644
+--- a/app/src/main/kotlin/app/droidnative/MainActivity.kt
++++ b/app/src/main/kotlin/app/droidnative/MainActivity.kt
+@@ -38,7 +38,7 @@ import androidx.compose.ui.res.stringResource
+ import app.droidnative.ui.ButtonsScreen
+ import app.droidnative.ui.DroidNativeTheme
+ import app.droidnative.ui.InstallScreen
+-import app.droidnative.ui.OverviewScreen
++import app.droidnative.ui.MinecraftScreen
+ import app.droidnative.ui.SettingsScreen
+ 
+ /** Main window: Overview, Install and Settings tabs. */
+@@ -117,7 +117,7 @@ private fun MainScreen() {
+     ) { padding ->
+         Box(Modifier.fillMaxSize().padding(padding)) {
+             when (Tab.entries[selected]) {
+-                Tab.OVERVIEW -> OverviewScreen()
++                Tab.OVERVIEW -> MinecraftScreen()
+                 Tab.INSTALL -> InstallScreen()
+                 Tab.BUTTONS -> ButtonsScreen()
+                 Tab.SETTINGS -> SettingsScreen()
+diff --git a/app/src/main/kotlin/app/droidnative/apps/FreesmCatalog.kt b/app/src/main/kotlin/app/droidnative/apps/FreesmCatalog.kt
+new file mode 100644
+index 0000000..3751f73
+--- /dev/null
++++ b/app/src/main/kotlin/app/droidnative/apps/FreesmCatalog.kt
+@@ -0,0 +1,42 @@
++package app.droidnative.apps
++
++import org.json.JSONObject
++import java.net.URL
++import javax.net.ssl.HttpsURLConnection
++
++/** Uses Freesm's own public metadata index, same package UIDs as its engine. */
++internal object FreesmCatalog {
++    private const val BASE = "https://meta.freesmlauncher.org/v1/"
++    fun versions(loader: String = "Vanilla", minecraft: String = ""): List<String> {
++        val uid = if (loader == "Vanilla") "net.minecraft" else mobileLoaders[loader] ?: error("Loader inválido")
++        val url = URL("$BASE$uid/index.json")
++        val conn = url.openConnection() as HttpsURLConnection
++        conn.connectTimeout = 12_000; conn.readTimeout = 15_000
++        conn.instanceFollowRedirects = false
++        return try {
++            check(conn.responseCode == 200) { "Catálogo Freesm indisponível (HTTP ${conn.responseCode})" }
++            val data = conn.inputStream.bufferedReader().use { r ->
++                val chars = CharArray(8192); val s = StringBuilder()
++                while (true) { val n = r.read(chars); if (n < 0) break; s.append(chars,0,n); check(s.length <= 12_000_000) }
++                s.toString()
++            }
++            parse(data, uid, minecraft)
++        } finally { conn.disconnect() }
++    }
++    internal fun parse(data: String, uid: String, minecraft: String): List<String> {
++        val obj = JSONObject(data); require(obj.optString("uid") == uid)
++        val arr = obj.getJSONArray("versions")
++        return (0 until arr.length()).map { arr.getJSONObject(it) }
++            .filter { v ->
++                if (uid == "net.minecraft") v.optString("type") == "release"
++                else {
++                    val req = v.optJSONArray("requires")
++                    // Freesm's live metadata supplies exact constraints where the
++                    // loader targets a specific Minecraft version.
++                    val minecraftReqs = if(req == null) emptyList() else (0 until req.length())
++                        .map { req.getJSONObject(it) }.filter { it.optString("uid") == "net.minecraft" }
++                    minecraftReqs.all { it.optString("equals").isEmpty() || it.optString("equals") == minecraft }
++                }
++            }.map { it.optString("version") }.filter(::validVersion).distinct()
++    }
++}
+diff --git a/app/src/main/kotlin/app/droidnative/apps/FreesmInstances.kt b/app/src/main/kotlin/app/droidnative/apps/FreesmInstances.kt
+new file mode 100644
+index 0000000..fb844ab
+--- /dev/null
++++ b/app/src/main/kotlin/app/droidnative/apps/FreesmInstances.kt
+@@ -0,0 +1,136 @@
++package app.droidnative.apps
++
++import android.content.Context
++import android.net.Uri
++import android.provider.OpenableColumns
++import app.droidnative.env.EnvPaths
++import java.io.File
++import java.util.UUID
++import org.json.JSONArray
++import org.json.JSONObject
++
++/** The documented Freesm 3 instance files. Freesm resolves and downloads all
++ * game/loader dependencies itself; no duplicate Minecraft installation engine. */
++internal data class MobileInstance(
++    val id: String,
++    val name: String,
++    val version: String,
++    val loader: String,
++    val loaderVersion: String,
++    val modCount: Int,
++)
++
++internal val mobileLoaders = linkedMapOf(
++    "Vanilla" to "",
++    "NeoForge" to "net.neoforged",
++    "Fabric" to "net.fabricmc.fabric-loader",
++    "Forge" to "net.minecraftforge",
++    "Quilt" to "org.quiltmc.quilt-loader",
++)
++
++internal fun validInstanceId(id: String) =
++    id.matches(Regex("[A-Za-z0-9 ._()-]{1,100}")) && id != "." && id != ".." && !id.startsWith(".")
++internal fun validVersion(v: String) = v.matches(Regex("[A-Za-z0-9._+~-]{1,80}"))
++
++internal class FreesmInstances(private val root: File) {
++    constructor(context: Context) : this(File(EnvPaths(context).rootfs,
++        "home/user/.local/share/freesm-mobile/instances"))
++
++    private fun instanceDir(id: String): File {
++        require(validInstanceId(id)) { "Identificador de instância inválido" }
++        val f = File(root, id)
++        require(f.canonicalFile.parentFile == root.canonicalFile) { "Instância fora do diretório" }
++        return f
++    }
++    private fun gameDir(id: String): File {
++        val dir = instanceDir(id)
++        val dot = File(dir, ".minecraft")
++        val plain = File(dir, "minecraft")
++        val game = if (dot.exists() && !plain.exists()) dot else plain
++        require(game.canonicalFile.parentFile == dir.canonicalFile) { "Pasta do jogo inválida" }
++        return game
++    }
++    private fun modsDir(id: String): File {
++        val game = gameDir(id)
++        val mods = File(game, "mods")
++        require(mods.canonicalFile.parentFile == game.canonicalFile) { "Pasta de mods inválida" }
++        return mods
++    }
++    fun mods(id: String): List<String> = modsDir(id).listFiles().orEmpty()
++        .filter { it.isFile && safeModName(it.name) && it.canonicalFile.parentFile == modsDir(id).canonicalFile }
++        .map { it.name }.sortedBy { it.lowercase() }
++
++    fun list(): List<MobileInstance> = root.listFiles().orEmpty().filter { it.isDirectory && validInstanceId(it.name) }
++        .mapNotNull { dir -> runCatching {
++            // Skip incomplete imports rather than presenting broken entries.
++            val path = instanceDir(dir.name)
++            val cfg = File(path, "instance.cfg").readLines()
++            val name = cfg.firstOrNull { it.startsWith("name=") }?.substringAfter("name=")
++                ?.trim('"') ?: dir.name
++            val pack = JSONObject(File(path, "mmc-pack.json").readText()).getJSONArray("components")
++            val components = (0 until pack.length()).map { pack.getJSONObject(it) }
++                .associate { it.getString("uid") to it.optString("version") }
++            val game = components["net.minecraft"] ?: return@runCatching null
++            val loader = mobileLoaders.entries.firstOrNull { it.value.isNotEmpty() && it.value in components }
++            MobileInstance(dir.name, name, game, loader?.key ?: "Vanilla",
++                loader?.value?.let { components[it] }.orEmpty(), mods(dir.name).size)
++        }.getOrNull() }.sortedBy { it.name.lowercase() }
++
++    fun create(name: String, version: String, loader: String, loaderVersion: String, memoryMb: Int): MobileInstance {
++        val title = name.trim()
++        require(title.length in 1..64 && title.none { it.isISOControl() || it in "=;\\" }) { "Nome inválido" }
++        require(validVersion(version)) { "Versão inválida" }
++        val uid = mobileLoaders[loader] ?: error("Loader desconhecido")
++        require(uid.isEmpty() || validVersion(loaderVersion)) { "Selecione a versão do loader" }
++        require(memoryMb in 1024..8192)
++        root.mkdirs()
++        val id = "mobile-" + UUID.randomUUID().toString().take(12)
++        val staged = File(root, ".$id-stage")
++        check(staged.mkdir())
++        try {
++            val comp = JSONArray().put(JSONObject().put("uid","net.minecraft").put("version",version).put("important",true))
++            if (uid.isNotEmpty()) comp.put(JSONObject().put("uid",uid).put("version",loaderVersion))
++            File(staged,"mmc-pack.json").writeText(JSONObject().put("formatVersion",1).put("components",comp).toString(2))
++            File(staged,"instance.cfg").writeText(
++                "[General]\nInstanceType=OneSix\nname=$title\niconKey=default\nOverrideMemory=true\nMinMemAlloc=512\nMaxMemAlloc=$memoryMb\n")
++            File(staged,"minecraft").mkdir()
++            check(staged.renameTo(instanceDir(id))) { "Não foi possível salvar instância" }
++        } finally { if (staged.exists()) staged.deleteRecursively() }
++        return list().first { it.id == id }
++    }
++
++    fun importMods(context: Context, id: String, files: List<Uri>): Pair<Int, Int> {
++        require(list().any { it.id == id }) { "Instância não encontrada" }
++        val target = modsDir(id).apply { mkdirs() }
++        var added = 0; var skipped = 0
++        for (uri in files) {
++            val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
++                ?.use { if (it.moveToFirst()) it.getString(0) else null }.orEmpty()
++            if (!safeModName(name) || !name.endsWith(".jar", true)) { skipped++; continue }
++            val f = File(target,name)
++            if (f.exists() || File(target,"$name.disabled").exists()) { skipped++; continue }
++            val tmp = File.createTempFile(".import-", ".part", target)
++            try {
++                val input = context.contentResolver.openInputStream(uri) ?: error("Não foi possível abrir arquivo")
++                input.use { src -> tmp.outputStream().use { out -> src.copyTo(out) } }
++                // Check archive signature without unpacking or executing mod content.
++                java.util.zip.ZipFile(tmp).use { check(it.size() > 0) }
++                if (!f.exists() && tmp.renameTo(f)) added++ else skipped++
++            } catch (_: Exception) { skipped++ } finally { tmp.delete() }
++        }
++        return added to skipped
++    }
++    fun toggleMod(id: String, name: String): Boolean {
++        if (!safeModName(name)) return false
++        val dir = modsDir(id)
++        val src = File(dir,name)
++        val dst = File(dir, if (name.endsWith(".disabled",true)) name.dropLast(9) else "$name.disabled")
++        if (!src.isFile || dst.exists() || src.canonicalFile.parentFile != dir.canonicalFile) return false
++        return src.renameTo(dst)
++    }
++    companion object {
++        internal fun safeModName(name: String) = name.length in 1..180 && !name.startsWith(".") &&
++            name.none { it.isISOControl() || it == '/' || it == '\\' } &&
++            (name.endsWith(".jar",true) || name.endsWith(".jar.disabled",true))
++    }
++}
+diff --git a/app/src/main/kotlin/app/droidnative/apps/LinuxApps.kt b/app/src/main/kotlin/app/droidnative/apps/LinuxApps.kt
+index 21fcf1f..a25b971 100644
+--- a/app/src/main/kotlin/app/droidnative/apps/LinuxApps.kt
++++ b/app/src/main/kotlin/app/droidnative/apps/LinuxApps.kt
+@@ -159,7 +159,16 @@ class LinuxApps(context: Context) {
+         var cmd = if (hasX) entry.commandLine() else entry.waylandCommandLine()
+         if (entry.terminal) cmd = "xfce4-terminal -x $cmd"
+         val backend = settings.backend ?: GlBackend.AUTO
+-        if (backend != GlBackend.AUTO) cmd = "dn-gl ${backend.arg} $cmd"
++        if (entry.id == "freesm-mobile") {
++            // Store the game choice independently of the Qt launcher renderer.
++            // A new game reads it from freesm-game; no arbitrary shell input.
++            val profile = File(root, "home/user/.local/share/freesm-mobile")
++            profile.mkdirs()
++            val target = File(profile, "renderer")
++            val tmp = File(profile, "renderer.tmp")
++            tmp.writeText((settings.backend ?: GlBackend.ZINK).arg + "\n")
++            check(tmp.renameTo(target)) { "Unable to save game renderer" }
++        } else if (backend != GlBackend.AUTO) cmd = "dn-gl ${backend.arg} $cmd"
+         val env = linkedMapOf(
+             "XDG_CURRENT_DESKTOP" to DesktopEntry.DESKTOP_NAME,
+             // No accessibility bus in the guest; GTK would wait for it
 diff --git a/app/src/main/kotlin/app/droidnative/apps/Shortcuts.kt b/app/src/main/kotlin/app/droidnative/apps/Shortcuts.kt
 index 2a1f94a..37c76a4 100644
 --- a/app/src/main/kotlin/app/droidnative/apps/Shortcuts.kt
@@ -281,7 +653,7 @@ index 2a1f94a..37c76a4 100644
  
      fun uri(entry: DesktopEntry): Uri = Uri.Builder().scheme(SCHEME).authority(HOST_APP)
 diff --git a/app/src/main/kotlin/app/droidnative/apps/WindowSettings.kt b/app/src/main/kotlin/app/droidnative/apps/WindowSettings.kt
-index 0d31b92..53efbcc 100644
+index 0d31b92..7b7c283 100644
 --- a/app/src/main/kotlin/app/droidnative/apps/WindowSettings.kt
 +++ b/app/src/main/kotlin/app/droidnative/apps/WindowSettings.kt
 @@ -20,23 +20,30 @@ data class WindowSettings(
@@ -314,7 +686,8 @@ index 0d31b92..53efbcc 100644
 +                mouseMode = if (minecraft) MouseMode.TOUCHPAD else s.mouseMode ?: prefs.mouseMode,
 +                rotation = if (minecraft) Rotation.LANDSCAPE else s.rotation ?: Rotation.AUTO,
                  autoKeyboard = s.autoKeyboard,
-                 overlay = s.overlay,
+-                overlay = s.overlay,
++                overlay = if (minecraft) store.get("freesm-mobile").overlay else if (app?.second == "freesm-mobile") null else s.overlay,
 +                minecraft = minecraft,
              )
          }
@@ -328,12 +701,62 @@ index 0d31b92..53efbcc 100644
 +internal fun isMinecraftWindow(appId: String?, program: String?, title: String): Boolean =
 +    (appId == "freesm-mobile" && (program == "java" || title.startsWith("Minecraft", ignoreCase = true))) ||
 +        (program == "java" && title.startsWith("Minecraft", ignoreCase = true))
+diff --git a/app/src/main/kotlin/app/droidnative/display/GamepadPreferences.kt b/app/src/main/kotlin/app/droidnative/display/GamepadPreferences.kt
+new file mode 100644
+index 0000000..01db9af
+--- /dev/null
++++ b/app/src/main/kotlin/app/droidnative/display/GamepadPreferences.kt
+@@ -0,0 +1,44 @@
++package app.droidnative.display
++
++import android.content.Context
++import android.view.KeyEvent
++
++internal enum class GamepadAction(val label: String) {
++    JUMP("Pular / clique em menus"), ESCAPE("Pausa / voltar"), INVENTORY("Inventário"),
++    DROP("Soltar item"), SPRINT("Correr"), SNEAK("Agachar"), PERSPECTIVE("Perspectiva (F5)"),
++    WHEEL_UP("Item anterior"), WHEEL_DOWN("Próximo item"), ATTACK("Atacar"),
++    USE("Usar / interagir"), CHAT("Chat"), DEBUG("FPS / F3"), NONE("Desativado")
++}
++internal data class PadBinding(val code: Int, val label: String, val default: GamepadAction)
++internal val padBindings = listOf(
++    PadBinding(KeyEvent.KEYCODE_BUTTON_A,"A",GamepadAction.JUMP),
++    PadBinding(KeyEvent.KEYCODE_BUTTON_B,"B",GamepadAction.ESCAPE),
++    PadBinding(KeyEvent.KEYCODE_BUTTON_X,"X",GamepadAction.INVENTORY),
++    PadBinding(KeyEvent.KEYCODE_BUTTON_Y,"Y",GamepadAction.DROP),
++    PadBinding(KeyEvent.KEYCODE_BUTTON_L1,"LB",GamepadAction.WHEEL_UP),
++    PadBinding(KeyEvent.KEYCODE_BUTTON_R1,"RB",GamepadAction.WHEEL_DOWN),
++    PadBinding(KeyEvent.KEYCODE_BUTTON_L2,"LT",GamepadAction.USE),
++    PadBinding(KeyEvent.KEYCODE_BUTTON_R2,"RT",GamepadAction.ATTACK),
++    PadBinding(KeyEvent.KEYCODE_BUTTON_THUMBL,"L3",GamepadAction.SPRINT),
++    PadBinding(KeyEvent.KEYCODE_BUTTON_THUMBR,"R3",GamepadAction.SNEAK),
++    PadBinding(KeyEvent.KEYCODE_BUTTON_START,"Start",GamepadAction.ESCAPE),
++    PadBinding(KeyEvent.KEYCODE_BUTTON_SELECT,"Select",GamepadAction.PERSPECTIVE),
++)
++internal class GamepadPreferences(context: Context) {
++    private val sp = context.getSharedPreferences("gamepad_mobile",Context.MODE_PRIVATE)
++    var sensitivity: Float
++        get() = sp.getFloat("sensitivity",1f).coerceIn(.3f,2.5f)
++        set(value) { sp.edit().putFloat("sensitivity",value.coerceIn(.3f,2.5f)).apply() }
++    var deadZone: Float
++        get() = sp.getFloat("deadzone",.18f).coerceIn(.05f,.5f)
++        set(value) { sp.edit().putFloat("deadzone",value.coerceIn(.05f,.5f)).apply() }
++    fun action(keyCode: Int): GamepadAction? = padBindings.firstOrNull { it.code==keyCode }?.let { b ->
++        val raw=sp.getString("bind_$keyCode",b.default.name)
++        GamepadAction.entries.firstOrNull { it.name==raw } ?: b.default
++    }
++    fun setAction(keyCode:Int, action:GamepadAction) {
++        require(padBindings.any { it.code==keyCode })
++        sp.edit().putString("bind_$keyCode",action.name).apply()
++    }
++    fun reset() { sp.edit().clear().apply() }
++}
 diff --git a/app/src/main/kotlin/app/droidnative/display/MinecraftGamepad.kt b/app/src/main/kotlin/app/droidnative/display/MinecraftGamepad.kt
 new file mode 100644
-index 0000000..2083520
+index 0000000..6d45583
 --- /dev/null
 +++ b/app/src/main/kotlin/app/droidnative/display/MinecraftGamepad.kt
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,181 @@
 +package app.droidnative.display
 +
 +import android.os.SystemClock
@@ -355,6 +778,9 @@ index 0000000..2083520
 +    private val scale: () -> Float,
 +    private val locked: () -> Boolean,
 +) : Choreographer.FrameCallback {
++    private val config = GamepadPreferences(view.context)
++    private val sensitivity = config.sensitivity
++    private val deadZone = config.deadZone
 +    private val held = mutableSetOf<Int>()
 +    private val keySources = mutableMapOf<Int, MutableSet<Int>>()
 +    private val mouseSources = mutableMapOf<Int, MutableSet<Int>>()
@@ -373,28 +799,12 @@ index 0000000..2083520
 +        device(event.deviceId)
 +        val down = event.action == KeyEvent.ACTION_DOWN
 +        val t = event.eventTime.toInt()
++        val custom = config.action(event.keyCode)
++        if (custom != null) {
++            perform(custom, event.keyCode, down, t, down && event.repeatCount == 0)
++            return true
++        }
 +        when (event.keyCode) {
-+            KeyEvent.KEYCODE_BUTTON_A -> {
-+                // Jump while captured; click menus. Release both on up
-+                // because opening a screen can change capture mid-press.
-+                if (down) {
-+                    if (locked()) setKey(57, true, t, event.keyCode)
-+                    else setMouse(0x110, 3, true, t)
-+                } else {
-+                    setKey(57, false, t, event.keyCode)
-+                    setMouse(0x110, 3, false, t)
-+                }
-+            }
-+            KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_START -> setKey(1, down, t, event.keyCode) // escape
-+            KeyEvent.KEYCODE_BUTTON_X -> setKey(18, down, t, event.keyCode) // inventory
-+            KeyEvent.KEYCODE_BUTTON_Y -> setKey(16, down, t, event.keyCode) // drop
-+            KeyEvent.KEYCODE_BUTTON_THUMBL -> setKey(29, down, t, event.keyCode) // sprint
-+            KeyEvent.KEYCODE_BUTTON_THUMBR -> setKey(42, down, t, event.keyCode) // sneak
-+            KeyEvent.KEYCODE_BUTTON_SELECT -> setKey(63, down, t, event.keyCode) // F5
-+            KeyEvent.KEYCODE_BUTTON_L1 -> if (down && event.repeatCount == 0) compositor.pointerWheel(id, 0, -1, t)
-+            KeyEvent.KEYCODE_BUTTON_R1 -> if (down && event.repeatCount == 0) compositor.pointerWheel(id, 0, 1, t)
-+            KeyEvent.KEYCODE_BUTTON_L2 -> setMouse(0x111, 1, down, t) // use
-+            KeyEvent.KEYCODE_BUTTON_R2 -> setMouse(0x110, 1, down, t) // attack
 +            KeyEvent.KEYCODE_DPAD_UP -> setKey(17, down, t, event.keyCode)
 +            KeyEvent.KEYCODE_DPAD_DOWN -> setKey(31, down, t, event.keyCode)
 +            KeyEvent.KEYCODE_DPAD_LEFT -> setKey(30, down, t, event.keyCode)
@@ -402,6 +812,35 @@ index 0000000..2083520
 +            else -> return false
 +        }
 +        return true
++    }
++
++    private fun perform(action: GamepadAction, source: Int, down: Boolean, t: Int, firstDown: Boolean) {
++        when(action) {
++            GamepadAction.JUMP -> {
++                if (down) {
++                    if (locked()) setKey(57,true,t,source)
++                    else setMouse(0x110,source,true,t)
++                } else { setKey(57,false,t,source); setMouse(0x110,source,false,t) }
++            }
++            GamepadAction.ESCAPE -> setKey(1,down,t,source)
++            GamepadAction.INVENTORY -> setKey(18,down,t,source)
++            GamepadAction.DROP -> setKey(16,down,t,source)
++            GamepadAction.SPRINT -> setKey(29,down,t,source)
++            GamepadAction.SNEAK -> setKey(42,down,t,source)
++            GamepadAction.PERSPECTIVE -> setKey(63,down,t,source)
++            GamepadAction.CHAT -> setKey(20,down,t,source)
++            GamepadAction.DEBUG -> setKey(61,down,t,source)
++            GamepadAction.WHEEL_UP -> if(firstDown) compositor.pointerWheel(id,0,-1,t)
++            GamepadAction.WHEEL_DOWN -> if(firstDown) compositor.pointerWheel(id,0,1,t)
++            GamepadAction.ATTACK -> setMouse(0x110,source,down,t)
++            GamepadAction.USE -> setMouse(0x111,source,down,t)
++            GamepadAction.NONE -> {}
++        }
++    }
++    private var leftTrigger = false
++    private var rightTrigger = false
++    private fun analogTrigger(code:Int, down:Boolean,t:Int, was:Boolean) {
++        if (was != down) config.action(code)?.let { perform(it, -code, down, t, down) }
 +    }
 +
 +    fun motion(event: MotionEvent): Boolean {
@@ -416,8 +855,10 @@ index 0000000..2083520
 +        setKey(31, y > 0.32f || event.getAxisValue(MotionEvent.AXIS_HAT_Y) > 0.5f, now)
 +        rx = axis(event, if (hasAxis(event, MotionEvent.AXIS_Z)) MotionEvent.AXIS_Z else MotionEvent.AXIS_RX)
 +        ry = axis(event, if (hasAxis(event, MotionEvent.AXIS_RZ)) MotionEvent.AXIS_RZ else MotionEvent.AXIS_RY)
-+        setMouse(0x111, 2, maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE)) > 0.25f, now)
-+        setMouse(0x110, 2, maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS)) > 0.25f, now)
++        val lt = maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER),event.getAxisValue(MotionEvent.AXIS_BRAKE)) > .25f
++        val rt = maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER),event.getAxisValue(MotionEvent.AXIS_GAS)) > .25f
++        analogTrigger(KeyEvent.KEYCODE_BUTTON_L2,lt,now,leftTrigger); leftTrigger=lt
++        analogTrigger(KeyEvent.KEYCODE_BUTTON_R2,rt,now,rightTrigger); rightTrigger=rt
 +        if (!framePending && (rx != 0f || ry != 0f)) {
 +            lastFrame = 0
 +            framePending = true
@@ -433,8 +874,8 @@ index 0000000..2083520
 +        val dt = if (lastFrame == 0L) 1f / 60f else ((frameTimeNanos - lastFrame) / 1_000_000_000f).coerceIn(0f, 0.05f)
 +        lastFrame = frameTimeNanos
 +        // Time-based motion rather than per-event movement: same aim speed at 60 and 120 Hz.
-+        val dx = rx * abs(rx) * 1250f * dt
-+        val dy = ry * abs(ry) * 1250f * dt
++        val dx = rx * abs(rx) * 1250f * sensitivity * dt
++        val dy = ry * abs(ry) * 1250f * sensitivity * dt
 +        val t = SystemClock.uptimeMillis().toInt()
 +        if (locked()) {
 +            compositor.pointerRelative(id, dx * scale(), dy * scale(), t)
@@ -454,7 +895,7 @@ index 0000000..2083520
 +    }
 +    private fun hasAxis(e: MotionEvent, a: Int) = e.device?.getMotionRange(a, e.source) != null
 +    private fun axis(e: MotionEvent, a: Int): Float {
-+        val dead = maxOf(0.18f, e.device?.getMotionRange(a, e.source)?.flat ?: 0f).coerceAtMost(0.9f)
++        val dead = maxOf(deadZone, e.device?.getMotionRange(a, e.source)?.flat ?: 0f).coerceAtMost(0.9f)
 +        return normalizedAxis(e.getAxisValue(a), dead)
 +    }
 +
@@ -487,6 +928,7 @@ index 0000000..2083520
 +            if (sources.isNotEmpty()) compositor.pointerButton(id, code, false, time)
 +        }
 +        mouseSources.clear()
++        leftTrigger = false; rightTrigger = false
 +        activeDevice = -1
 +    }
 +}
@@ -611,6 +1053,80 @@ index f3a4407..4c756a6 100644
              copyAsset("guest/$script", File(libexec, script))
              File(libexec, script).setExecutable(true)
          }
+diff --git a/app/src/main/kotlin/app/droidnative/ui/ButtonsScreen.kt b/app/src/main/kotlin/app/droidnative/ui/ButtonsScreen.kt
+index 45aa134..2a87b1b 100644
+--- a/app/src/main/kotlin/app/droidnative/ui/ButtonsScreen.kt
++++ b/app/src/main/kotlin/app/droidnative/ui/ButtonsScreen.kt
+@@ -1,5 +1,11 @@
+ package app.droidnative.ui
+ 
++import androidx.compose.foundation.verticalScroll
++
++import androidx.compose.foundation.rememberScrollState
++
++import androidx.compose.foundation.layout.heightIn
++
+ import android.widget.Toast
+ import androidx.activity.compose.rememberLauncherForActivityResult
+ import androidx.activity.result.contract.ActivityResultContracts
+@@ -35,6 +41,10 @@ import app.droidnative.R
+ import app.droidnative.overlay.OverlayEditorActivity
+ import app.droidnative.overlay.OverlayLayout
+ import app.droidnative.overlay.OverlayStore
++import app.droidnative.display.GamepadPreferences
++import app.droidnative.display.GamepadAction
++import app.droidnative.display.PadBinding
++import app.droidnative.display.padBindings
+ import app.droidnative.overlay.OverlayXml
+ 
+ /**
+@@ -81,6 +91,7 @@ fun ButtonsScreen() {
+ 
+     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+         verticalArrangement = Arrangement.spacedBy(12.dp)) {
++        item { NativeGamepadSettings() }
+         item {
+             Text(stringResource(R.string.buttons_hint), style = MaterialTheme.typography.bodyMedium,
+                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+@@ -156,3 +167,38 @@ fun ButtonsScreen() {
+ 
+ private fun fileName(l: OverlayLayout) =
+     l.name.replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-').ifEmpty { "buttons" } + ".xml"
++
++@Composable
++private fun NativeGamepadSettings() {
++    val context = LocalContext.current
++    val config = remember { GamepadPreferences(context) }
++    var sensitivity by remember { mutableStateOf(config.sensitivity) }
++    var deadZone by remember { mutableStateOf(config.deadZone) }
++    var selected by remember { mutableStateOf<PadBinding?>(null) }
++    var revision by remember { mutableIntStateOf(0) }
++    androidx.compose.material3.ElevatedCard(Modifier.fillMaxWidth()) {
++        Column(Modifier.padding(16.dp), verticalArrangement=Arrangement.spacedBy(6.dp)) {
++            Text("Controle físico", style=MaterialTheme.typography.titleLarge)
++            Text("Configurações para GameSir e outros gamepads. Aplicam ao abrir um novo jogo.", style=MaterialTheme.typography.bodySmall)
++            Text("Sensibilidade: ${(sensitivity*100).toInt()}%")
++            androidx.compose.material3.Slider(value=sensitivity,onValueChange={sensitivity=it;config.sensitivity=it}, valueRange=.3f..2.5f)
++            Text("Zona morta: ${(deadZone*100).toInt()}%")
++            androidx.compose.material3.Slider(value=deadZone,onValueChange={deadZone=it;config.deadZone=it},valueRange=0.05f..0.5f)
++            padBindings.forEach { binding ->
++                val action=remember(binding.code,revision){config.action(binding.code) ?: binding.default}
++                OutlinedButton(onClick={selected=binding},modifier=Modifier.fillMaxWidth()){
++                    Text(binding.label+"  •  "+action.label)
++                }
++            }
++            TextButton(onClick={config.reset();sensitivity=config.sensitivity;deadZone=config.deadZone;revision++}){Text("Restaurar controle padrão")}
++        }
++    }
++    selected?.let { b ->
++        androidx.compose.material3.AlertDialog(onDismissRequest={selected=null},title={Text("Mapear "+b.label)},
++            text={Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState())){
++                GamepadAction.entries.forEach{a->
++                    TextButton(onClick={config.setAction(b.code,a);revision++;selected=null}){Text(a.label)}
++                }
++            }},confirmButton={TextButton(onClick={selected=null}){Text("Fechar")}})
++    }
++}
 diff --git a/app/src/main/kotlin/app/droidnative/ui/InstallScreen.kt b/app/src/main/kotlin/app/droidnative/ui/InstallScreen.kt
 index ffb033f..e792f41 100644
 --- a/app/src/main/kotlin/app/droidnative/ui/InstallScreen.kt
@@ -624,8 +1140,335 @@ index ffb033f..e792f41 100644
                              .setPackage(activity.packageName))
                      }, Modifier.weight(1f), enabled = !busy) { Text(stringResource(R.string.install_steam_open)) }
                      OutlinedButton({
+diff --git a/app/src/main/kotlin/app/droidnative/ui/MinecraftScreen.kt b/app/src/main/kotlin/app/droidnative/ui/MinecraftScreen.kt
+new file mode 100644
+index 0000000..1a16f17
+--- /dev/null
++++ b/app/src/main/kotlin/app/droidnative/ui/MinecraftScreen.kt
+@@ -0,0 +1,321 @@
++package app.droidnative.ui
++
++import android.app.ActivityManager
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.lazy.LazyColumn
++import androidx.compose.foundation.lazy.items
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.unit.dp
++import androidx.lifecycle.compose.LifecycleResumeEffect
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import app.droidnative.LaunchActivity
++import app.droidnative.apps.*
++import app.droidnative.env.EnvController
++import app.droidnative.env.EnvController.State
++import app.droidnative.overlay.*
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++
++private val graphics = listOf(
++    GlBackend.ZINK to "Zink / Turnip",
++    GlBackend.VIRGL to "VirGL (experimental)",
++    GlBackend.GL4ES to "GL4ES (legado)",
++    GlBackend.LLVMPIPE to "LLVMpipe (CPU)",
++    GlBackend.AUTO to "Automático",
++)
++
++/** Mobile-first launcher front end. The Linux Qt application is the engine
++ * and an explicit advanced fallback, not the primary interface. */
++@Composable
++internal fun MinecraftScreen() {
++    val context = LocalContext.current
++    val status by EnvController.status.collectAsStateWithLifecycle()
++    val appStore = remember { AppSettingsStore(context) }
++    val instances = remember { FreesmInstances(context) }
++    val overlays = remember { OverlayStore(context) }
++    val scope = rememberCoroutineScope()
++    var refresh by remember { mutableIntStateOf(0) }
++    var list by remember { mutableStateOf(emptyList<MobileInstance>()) }
++    var overlayList by remember { mutableStateOf(emptyList<OverlayLayout>()) }
++    var renderer by remember { mutableStateOf(appStore.get("freesm-mobile").backend ?: GlBackend.ZINK) }
++    var resolution by remember { mutableStateOf(appStore.get("freesm-mobile").resolution ?: "50%") }
++    var overlay by remember { mutableStateOf(appStore.get("freesm-mobile").overlay ?: "") }
++    var selectedId by remember { mutableStateOf<String?>(null) }
++    var create by remember { mutableStateOf(false) }
++    var manageMods by remember { mutableStateOf<String?>(null) }
++    var importing by remember { mutableStateOf<String?>(null) }
++    var message by remember { mutableStateOf("") }
++    var busy by remember { mutableStateOf(false) }
++    var showRenderer by remember { mutableStateOf(false) }
++    var showOverlay by remember { mutableStateOf(false) }
++    val ready = status.state == State.STOPPED || status.state == State.RUNNING
++
++    LaunchedEffect(Unit) {
++        while (true) { EnvController.refresh(context); delay(1500) }
++    }
++    LifecycleResumeEffect(Unit) {
++        refresh++
++        onPauseOrDispose {}
++    }
++    LaunchedEffect(ready, refresh) {
++        if (ready) {
++            withContext(Dispatchers.IO) {
++                list = instances.list()
++                overlayList = overlays.list()
++            }
++            if (list.none { it.id == selectedId }) selectedId = list.firstOrNull()?.id
++        }
++    }
++    val selected = list.firstOrNull { it.id == selectedId }
++
++    fun applySettings() {
++        appStore.put("freesm-mobile", appStore.get("freesm-mobile").copy(
++            backend = renderer, resolution = resolution,
++            mouseMode = MouseMode.TOUCHPAD, rotation = Rotation.LANDSCAPE,
++            children = ChildPolicy.ALL, overlay = overlay.ifEmpty { null }))
++    }
++    fun openEngine(game: MobileInstance? = null) {
++        val entry = LinuxApps(context).find("freesm-mobile")
++        if (entry == null) { message = "O Freesm ainda não está instalado."; return }
++        applySettings()
++        if (game == null) LaunchActivity.start(context, entry)
++        else LaunchActivity.startMinecraft(context, entry, game.id)
++    }
++    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
++        val id = importing
++        importing = null
++        if (id != null && uris.isNotEmpty()) {
++            scope.launch {
++                busy = true
++                try {
++                    val counts = withContext(Dispatchers.IO) { instances.importMods(context,id,uris) }
++                    message = "${counts.first} mods importados; ${counts.second} ignorados (duplicados/inválidos)."
++                    refresh++
++                } catch (e: Exception) { message = e.message ?: "Importação falhou" }
++                finally { busy = false }
++            }
++        }
++    }
++
++    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
++        verticalArrangement = Arrangement.spacedBy(14.dp)) {
++        item {
++            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
++                Text("FREESM", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.primary)
++                Text("MOBILE  /  MINECRAFT JAVA", style = MaterialTheme.typography.labelLarge)
++                Text("Linux ARM64  •  Wayland  •  motor Freesm", style = MaterialTheme.typography.bodySmall,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant)
++            }
++        }
++        if (!ready) {
++            item {
++                ElevatedCard(Modifier.fillMaxWidth()) {
++                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
++                        Text("Prepare seu ambiente de jogo", style = MaterialTheme.typography.titleLarge)
++                        Text("Uma instalação inicial baixa Java, Freesm e os drivers. Depois você joga direto por aqui.")
++                    }
++                }
++                StatusCard(status, context)
++            }
++            if (status.state == State.INSTALLING || status.state == State.ERROR) item { InstallLog() }
++        } else {
++            item {
++                ElevatedCard(Modifier.fillMaxWidth()) {
++                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
++                        Text("JOGAR", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
++                        Text(selected?.name ?: "Nenhuma instância", style = MaterialTheme.typography.headlineSmall)
++                        Text(selected?.let { "${it.version}  •  ${it.loader}  ${it.loaderVersion}  •  ${it.modCount} mods" }
++                            ?: "Crie ou importe seu primeiro jogo", color = MaterialTheme.colorScheme.onSurfaceVariant)
++                        Button(onClick = { selected?.let { openEngine(it) } ?: run { create = true } },
++                            enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp)) {
++                            Text(if (selected == null) "Criar instância" else "JOGAR AGORA")
++                        }
++                        if (selected != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                            OutlinedButton(onClick = { importing = selected.id; picker.launch(arrayOf("*/*")) },
++                                enabled = !busy, modifier = Modifier.weight(1f)) { Text("Adicionar mods") }
++                            OutlinedButton(onClick = { manageMods = selected.id },
++                                enabled = !busy, modifier = Modifier.weight(1f)) { Text("Gerenciar mods") }
++                        }
++                    }
++                }
++            }
++            item {
++                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
++                    Text("Instâncias", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
++                    Button(onClick = { create = true }, enabled = !busy) { Text("+ Nova") }
++                }
++            }
++            items(list, key = { it.id }) { inst ->
++                OutlinedCard(onClick = { selectedId = inst.id }, modifier = Modifier.fillMaxWidth()) {
++                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
++                        RadioButton(selected = selectedId == inst.id, onClick = { selectedId = inst.id })
++                        Column(Modifier.weight(1f)) {
++                            Text(inst.name, style = MaterialTheme.typography.titleMedium)
++                            Text("${inst.version} • ${inst.loader} • ${inst.modCount} mods", style = MaterialTheme.typography.bodySmall)
++                        }
++                    }
++                }
++            }
++            item {
++                ElevatedCard(Modifier.fillMaxWidth()) {
++                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
++                        Text("Desempenho", style = MaterialTheme.typography.titleLarge)
++                        OutlinedButton(onClick = { showRenderer = true }, modifier = Modifier.fillMaxWidth()) {
++                            Text("Renderizador: " + graphics.first { it.first == renderer }.second)
++                        }
++                        Text("Resolução")
++                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++                            for (p in listOf("50%", "75%", "100%")) FilterChip(selected = resolution == p,
++                                onClick = { resolution = p; applySettings() }, label = { Text(p) })
++                        }
++                        OutlinedButton(onClick = { showOverlay = true }, modifier = Modifier.fillMaxWidth()) {
++                            Text("Touch: " + (overlayList.firstOrNull { it.id == overlay }?.name ?: "Desativado / GameSir"))
++                        }
++                        Text("GameSir funciona via mapeamento nativo de teclado/mouse. Ajuste o touch na aba Controles.",
++                            style = MaterialTheme.typography.bodySmall)
++                    }
++                }
++            }
++            item {
++                OutlinedButton(onClick = { openEngine() }, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
++                    Text("Motor Freesm: contas, importar modpacks e avançado")
++                }
++                Text("Autenticação e instalação dos componentes continuam no Freesm. Não duplicamos o motor.",
++                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
++            }
++        }
++        if (message.isNotBlank()) item { Text(message, color = MaterialTheme.colorScheme.primary) }
++        if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
++    }
++    if (create) CreateInstanceDialog(onDismiss = { create = false }, onCreate = { name, version, loader, loaderVersion, ram ->
++        scope.launch {
++            busy = true
++            try {
++                val inst = withContext(Dispatchers.IO) { instances.create(name,version,loader,loaderVersion,ram) }
++                selectedId = inst.id; refresh++; create = false
++            } catch (e: Exception) { message = e.message ?: "Não foi possível criar instância"; create = false }
++            finally { busy = false }
++        }
++    })
++    if (showRenderer) AlertDialog(onDismissRequest = { showRenderer = false },
++        title = { Text("Renderizador") }, text = {
++            Column { graphics.forEach { (value,label) ->
++                TextButton(onClick = { renderer = value; applySettings(); showRenderer = false }) {
++                    Text((if (renderer == value) "✓ " else "") + label)
++                }
++            }; Text("Zink foi validado no Adreno 650. Os demais são para testes; GL4ES não promete suporte a versões modernas.",
++                style = MaterialTheme.typography.bodySmall) }
++        }, confirmButton = { TextButton(onClick = { showRenderer = false }) { Text("Fechar") } })
++    if (showOverlay) AlertDialog(onDismissRequest = { showOverlay = false }, title = { Text("Layout touch") },
++        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
++            TextButton(onClick = { overlay = ""; applySettings(); showOverlay = false }) { Text("Sem sobreposição / GameSir") }
++            TextButton(onClick = {
++                val preset = minecraftTouchPreset()
++                if (overlays.get(preset.id) == null) overlays.save(preset)
++                overlay = preset.id; applySettings(); refresh++; showOverlay = false
++            }) { Text("Minecraft padrão (WASD + ações)") }
++            overlayList.forEach { layout -> TextButton(onClick = {
++                overlay = layout.id; applySettings(); showOverlay = false
++            }) { Text(layout.name) } }
++        } }, confirmButton = { TextButton(onClick = { showOverlay = false }) { Text("Fechar") } })
++    manageMods?.let { id ->
++        var names by remember(id,refresh) { mutableStateOf(instances.mods(id)) }
++        AlertDialog(onDismissRequest = { manageMods = null }, title = { Text("Mods da instância") },
++            text = { Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())) {
++                if (names.isEmpty()) Text("Nenhum JAR importado.")
++                names.forEach { n -> Row(verticalAlignment = Alignment.CenterVertically) {
++                    Text(n.removeSuffix(".disabled"), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
++                    Switch(checked = !n.endsWith(".disabled",true), onCheckedChange = {
++                        if (instances.toggleMod(id,n)) { names = instances.mods(id); refresh++ }
++                    })
++                } }
++            } }, confirmButton = { TextButton(onClick = { manageMods = null }) { Text("Fechar") } })
++    }
++}
++
++@Composable
++private fun CreateInstanceDialog(onDismiss: () -> Unit, onCreate: (String,String,String,String,Int)->Unit) {
++    val context = LocalContext.current
++    val mem = remember {
++        val info = ActivityManager.MemoryInfo()
++        context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
++        ((info.totalMem / 1048576 * 3 / 5).toInt() / 512 * 512).coerceIn(2048,8192)
++    }
++    var title by remember { mutableStateOf("Minecraft 1.21.1") }
++    var version by remember { mutableStateOf("1.21.1") }
++    var loader by remember { mutableStateOf("Vanilla") }
++    var loaderVersion by remember { mutableStateOf("") }
++    var ram by remember { mutableFloatStateOf(minOf(3072,mem).toFloat()) }
++    var releaseList by remember { mutableStateOf(listOf("1.21.1")) }
++    var loaderList by remember { mutableStateOf(emptyList<String>()) }
++    var search by remember { mutableStateOf("") }
++    var error by remember { mutableStateOf("") }
++    var loading by remember { mutableStateOf(false) }
++    LaunchedEffect(Unit) {
++        runCatching { withContext(Dispatchers.IO) { FreesmCatalog.versions() } }.onSuccess {
++            if (it.isNotEmpty()) releaseList = it
++        }.onFailure { error = "Catálogo indisponível; 1.21.1 continua disponível." }
++    }
++    LaunchedEffect(loader,version) {
++        loaderVersion = ""; loaderList = emptyList()
++        if (loader != "Vanilla") {
++            loading = true
++            try {
++                loaderList = withContext(Dispatchers.IO) { FreesmCatalog.versions(loader,version) }
++                loaderVersion = loaderList.firstOrNull().orEmpty()
++            } catch (_: Exception) {
++                if (loader=="NeoForge" && version=="1.21.1") { loaderList=listOf("21.1.268"); loaderVersion="21.1.268" }
++                else error="Não foi possível consultar as versões do loader."
++            } finally { loading=false }
++        }
++    }
++    AlertDialog(onDismissRequest = onDismiss, title = { Text("Nova instância") }, text = {
++        Column(Modifier.heightIn(max = 470.dp).verticalScroll(rememberScrollState()),
++            verticalArrangement = Arrangement.spacedBy(6.dp)) {
++            OutlinedTextField(title,{title=it},label={Text("Nome")},singleLine=true)
++            Text("Versão: $version")
++            OutlinedTextField(search,{search=it},label={Text("Filtrar versões")},singleLine=true)
++            releaseList.filter { it.contains(search) }.take(8).forEach { v ->
++                TextButton(onClick={version=v; title="Minecraft $v"}) { Text((if(v==version)"✓ " else "")+v) }
++            }
++            Text("Modloader")
++            mobileLoaders.keys.forEach { l -> FilterChip(selected=loader==l,onClick={loader=l},label={Text(l)}) }
++            if(loading) LinearProgressIndicator(Modifier.fillMaxWidth())
++            if(loader!="Vanilla") {
++                Text("Versão do loader: ${loaderVersion.ifEmpty{"—"}}")
++                loaderList.take(8).forEach { v -> TextButton(onClick={loaderVersion=v}) { Text((if(v==loaderVersion)"✓ " else "")+v) } }
++            }
++            Text("RAM Java: ${(ram/512).toInt()*512} MB")
++            Slider(value=ram,onValueChange={ram=it},valueRange=1024f..mem.toFloat(),
++                steps=((mem-1024)/512-1).coerceAtLeast(0))
++            if(error.isNotEmpty()) Text(error, color=MaterialTheme.colorScheme.error, style=MaterialTheme.typography.bodySmall)
++        }
++    }, confirmButton = {
++        Button(onClick={onCreate(title,version,loader,loaderVersion,(ram/512).toInt()*512)},
++            enabled=title.isNotBlank() && !loading && (loader=="Vanilla" || loaderVersion.isNotEmpty())){Text("Criar")}
++    }, dismissButton={TextButton(onClick=onDismiss){Text("Cancelar")}})
++}
++
++private fun minecraftTouchPreset() = OverlayLayout(
++    id="freesm-minecraft-default", name="Minecraft padrão", opacity=.45f,
++    buttons=listOf(
++        OverlayButton(label="Mover",x=.13f,y=.73f,width=96,height=96,action=ButtonAction.Joystick.WASD),
++        OverlayButton(label="Pular",x=.84f,y=.79f,action=ButtonAction.Keys(listOf("space"))),
++        OverlayButton(label="Atacar",x=.9f,y=.53f,action=ButtonAction.Mouse(MouseButton.LEFT)),
++        OverlayButton(label="Usar",x=.75f,y=.52f,action=ButtonAction.Mouse(MouseButton.RIGHT)),
++        OverlayButton(label="Inv",x=.92f,y=.18f,action=ButtonAction.Keys(listOf("e"))),
++        OverlayButton(label="Esc",x=.08f,y=.14f,action=ButtonAction.Keys(listOf("esc"))),
++        OverlayButton(label="F3",x=.22f,y=.14f,action=ButtonAction.Keys(listOf("f3"))),
++        OverlayButton(label="Chat",x=.36f,y=.14f,action=ButtonAction.Keys(listOf("t"))),
++    )
++)
 diff --git a/app/src/main/kotlin/app/droidnative/ui/OverviewScreen.kt b/app/src/main/kotlin/app/droidnative/ui/OverviewScreen.kt
-index 45d6242..4116d4c 100644
+index 45d6242..b9e0bae 100644
 --- a/app/src/main/kotlin/app/droidnative/ui/OverviewScreen.kt
 +++ b/app/src/main/kotlin/app/droidnative/ui/OverviewScreen.kt
 @@ -17,6 +17,11 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -640,7 +1483,7 @@ index 45d6242..4116d4c 100644
  import androidx.compose.foundation.layout.Arrangement
  import androidx.compose.foundation.layout.PaddingValues
  import androidx.compose.foundation.lazy.LazyColumn
-@@ -124,6 +129,35 @@ fun OverviewScreen() {
+@@ -124,6 +129,53 @@ fun OverviewScreen() {
  
      LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 16.dp)) {
          item { StatusCard(status, context) }
@@ -648,10 +1491,28 @@ index 45d6242..4116d4c 100644
 +        if (installed && launcher != null) item {
 +            val store = AppSettingsStore(context)
 +            var profile by remember { mutableStateOf(store.get("freesm-mobile").resolution ?: "50%") }
++            var renderer by remember { mutableStateOf(store.get("freesm-mobile").backend ?: GlBackend.ZINK) }
++            val renderers = listOf(
++                GlBackend.ZINK to "Zink + Turnip (recomendado)",
++                GlBackend.VIRGL to "VirGL (experimental)",
++                GlBackend.GL4ES to "GL4ES (Minecraft legado)",
++                GlBackend.LLVMPIPE to "LLVMpipe (CPU; diagnóstico)",
++                GlBackend.AUTO to "Automático",
++            )
 +            ElevatedCard(Modifier.fillMaxWidth().padding(16.dp)) {
 +                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
 +                    Text("Minecraft Java", style = MaterialTheme.typography.headlineSmall)
-+                    Text("ARM64 • Wayland • Zink/Turnip", color = MaterialTheme.colorScheme.primary)
++                    Text("ARM64 • Wayland", color = MaterialTheme.colorScheme.primary)
++                    Text("Renderizador do Minecraft")
++                    renderers.forEach { (value, label) ->
++                        androidx.compose.material3.FilterChip(
++                            selected = renderer == value,
++                            onClick = { renderer = value },
++                            label = { Text(label) },
++                        )
++                    }
++                    Text("Zink é o caminho já testado. Os demais podem não abrir versões modernas; feche o jogo antes de trocar.",
++                        style = MaterialTheme.typography.bodySmall)
 +                    Text("Renderização do jogo (não altera a resolução do Android)")
 +                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
 +                        for (p in listOf("50%", "75%", "100%")) {
@@ -662,7 +1523,7 @@ index 45d6242..4116d4c 100644
 +                    }
 +                    Button(onClick = {
 +                        store.put("freesm-mobile", store.get("freesm-mobile").copy(
-+                            resolution = profile, backend = GlBackend.ZINK,
++                            resolution = profile, backend = renderer,
 +                            children = ChildPolicy.ALL,
 +                            mouseMode = MouseMode.TOUCHPAD,
 +                            rotation = Rotation.LANDSCAPE))
@@ -676,7 +1537,7 @@ index 45d6242..4116d4c 100644
          if (status.state == State.INSTALLING || status.state == State.ERROR) item { InstallLog() }
          val list = entries
          if (list != null) {
-@@ -139,7 +173,7 @@ fun OverviewScreen() {
+@@ -139,7 +191,7 @@ fun OverviewScreen() {
                          }
                      })
              }
@@ -685,8 +1546,54 @@ index 45d6242..4116d4c 100644
              if (list.isEmpty() || shown.isEmpty()) item {
                  Text(stringResource(if (list.isEmpty()) R.string.apps_empty else R.string.apps_no_match),
                      Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+@@ -256,7 +308,7 @@ private fun AppRow(item: AppItem, onLongClick: () -> Unit, onClick: () -> Unit)
+ }
+ 
+ @Composable
+-private fun StatusCard(status: EnvController.Status, context: Context) {
++internal fun StatusCard(status: EnvController.Status, context: Context) {
+     ElevatedCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+             Text(stringResource(R.string.status_title),
+@@ -320,7 +372,7 @@ private fun StatusCard(status: EnvController.Status, context: Context) {
+ 
+ /** Output of the install or update, collapsed by default; follows new lines. */
+ @Composable
+-private fun InstallLog() {
++internal fun InstallLog() {
+     val lines by EnvController.installLog.collectAsStateWithLifecycle()
+     var open by rememberSaveable { mutableStateOf(false) }
+     OutlinedCard(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+diff --git a/app/src/main/kotlin/app/droidnative/ui/Theme.kt b/app/src/main/kotlin/app/droidnative/ui/Theme.kt
+index bdfc5b9..6cedae5 100644
+--- a/app/src/main/kotlin/app/droidnative/ui/Theme.kt
++++ b/app/src/main/kotlin/app/droidnative/ui/Theme.kt
+@@ -11,6 +11,7 @@ import androidx.compose.material3.lightColorScheme
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.getValue
+ import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.graphics.Color
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import app.droidnative.env.Prefs
+ import app.droidnative.env.ThemeMode
+@@ -44,11 +45,9 @@ fun DroidNativeTheme(content: @Composable () -> Unit) {
+         ThemeMode.DARK -> true
+         else -> isSystemInDarkTheme()
+     }
+-    val colours = when {
+-        Build.VERSION.SDK_INT >= 31 ->
+-            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+-        dark -> darkColorScheme()
+-        else -> lightColorScheme()
+-    }
++    val colours = if (dark) darkColorScheme(
++        primary=Color(0xFF78E3A8), onPrimary=Color(0xFF073520),
++        background=Color(0xFF0D171E), surface=Color(0xFF15232B), primaryContainer=Color(0xFF174D34)
++    ) else lightColorScheme(primary=Color(0xFF176B43), primaryContainer=Color(0xFFC1F3D4))
+     MaterialTheme(colorScheme = colours, content = content)
+ }
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 49391ab..08bfc84 100644
+index 49391ab..a8c322f 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -1,6 +1,6 @@
@@ -697,17 +1604,74 @@ index 49391ab..08bfc84 100644
      <string name="channel_env">Linux environment</string>
      <string name="channel_windows">Linux windows</string>
      <string name="window_opened">%1$s opened a window</string>
-@@ -10,8 +10,8 @@
+@@ -10,10 +10,10 @@
      <string name="fgs_special_use">Keeps the Linux environment and its services running</string>
  
      <!-- Tabs -->
 -    <string name="tab_overview">Overview</string>
 -    <string name="tab_install">Install</string>
+-    <string name="tab_settings">Settings</string>
+-    <string name="tab_buttons">Buttons</string>
 +    <string name="tab_overview">Minecraft</string>
 +    <string name="tab_install">Tools</string>
-     <string name="tab_settings">Settings</string>
-     <string name="tab_buttons">Buttons</string>
++    <string name="tab_settings">Ajustes</string>
++    <string name="tab_buttons">Controles</string>
      <string name="tab_placeholder">Nothing here yet.</string>
+ 
+     <!-- Container status -->
+diff --git a/app/src/test/kotlin/app/droidnative/apps/FreesmInstancesTest.kt b/app/src/test/kotlin/app/droidnative/apps/FreesmInstancesTest.kt
+new file mode 100644
+index 0000000..35c8d55
+--- /dev/null
++++ b/app/src/test/kotlin/app/droidnative/apps/FreesmInstancesTest.kt
+@@ -0,0 +1,47 @@
++package app.droidnative.apps
++
++import java.io.File
++import java.nio.file.Files
++import org.json.JSONObject
++import org.junit.Assert.*
++import org.junit.Test
++
++class FreesmInstancesTest {
++    @Test fun createsNativeInstanceInFreesmFormat() {
++        val base=Files.createTempDirectory("freesm-test").toFile()
++        try {
++            val store=FreesmInstances(base)
++            val inst=store.create("Meu LOTM","1.21.1","NeoForge","21.1.268",4096)
++            assertEquals("1.21.1",inst.version)
++            assertEquals("NeoForge",inst.loader)
++            val dir=File(base,inst.id)
++            assertTrue(File(dir,"instance.cfg").readText().contains("MaxMemAlloc=4096"))
++            val pack=JSONObject(File(dir,"mmc-pack.json").readText())
++            assertEquals(1,pack.getInt("formatVersion"))
++            assertEquals("net.minecraft",pack.getJSONArray("components").getJSONObject(0).getString("uid"))
++            assertEquals("net.neoforged",pack.getJSONArray("components").getJSONObject(1).getString("uid"))
++            assertEquals(1,store.list().size)
++            val mods=File(dir,"minecraft/mods").apply{mkdirs()}
++            File(mods,"sample.jar").writeText("fixture")
++            assertTrue(store.toggleMod(inst.id,"sample.jar"))
++            assertTrue(File(mods,"sample.jar.disabled").exists())
++            assertTrue(store.toggleMod(inst.id,"sample.jar.disabled"))
++            assertFalse(store.toggleMod(inst.id,"../outside.jar"))
++            assertTrue(File(mods,"sample.jar").exists())
++        } finally {base.deleteRecursively()}
++    }
++    @Test fun unsafeIdsAndVersionsAreRejected() {
++        assertFalse(validInstanceId("../x"))
++        assertFalse(validInstanceId("x';echo bad"))
++        assertFalse(validInstanceId(".."))
++        assertTrue(validInstanceId("My Pack (1.21.1)"))
++        assertFalse(validVersion("1; commands"))
++    }
++    @Test fun catalogFiltersLoaderConstraints() {
++        val data="""{"uid":"net.neoforged","versions":[
++            {"version":"21.1.268","requires":[{"uid":"net.minecraft","equals":"1.21.1"}]},
++            {"version":"21.4.1","requires":[{"uid":"net.minecraft","equals":"1.21.4"}]}
++        ]}"""
++        assertEquals(listOf("21.1.268"),FreesmCatalog.parse(data,"net.neoforged","1.21.1"))
++    }
++}
 diff --git a/app/src/test/kotlin/app/droidnative/apps/MinecraftWindowTest.kt b/app/src/test/kotlin/app/droidnative/apps/MinecraftWindowTest.kt
 new file mode 100644
 index 0000000..c696918
@@ -834,10 +1798,10 @@ HcmV?d00001
 
 diff --git a/tests/mobile/test-installer.sh b/tests/mobile/test-installer.sh
 new file mode 100755
-index 0000000..56050cd
+index 0000000..8d3cb98
 --- /dev/null
 +++ b/tests/mobile/test-installer.sh
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,94 @@
 +#!/bin/bash
 +# Runs installer in a disposable home with the exact verified release archive.
 +set -euo pipefail
@@ -868,7 +1832,7 @@ index 0000000..56050cd
 +test ! -e "$HOME/freesm-arm64/portable.txt"
 +test -x "$HOME/.local/bin/freesm-mobile"
 +grep -q 'UseNativeGLFW=true' "$HOME/.local/share/freesm-mobile/freesmlauncher.cfg"
-+grep -q 'WrapperCommand=env -u DISPLAY XDG_SESSION_TYPE=wayland dn-gl zink' "$HOME/.local/share/freesm-mobile/freesmlauncher.cfg"
++grep -q "WrapperCommand=$HOME/.local/bin/freesm-game" "$HOME/.local/share/freesm-mobile/freesmlauncher.cfg"
 +echo 'CustomSetting=preserve-me' >> "$HOME/.local/share/freesm-mobile/freesmlauncher.cfg"
 +mkdir -p "$HOME/.local/share/freesm-mobile/instances/test"
 +touch "$HOME/.local/share/freesm-mobile/instances/test/save"
@@ -881,6 +1845,30 @@ index 0000000..56050cd
 +echo 'renderDistance:16' > "$INST_MC_DIR/options.txt"
 +"$HOME/.local/bin/freesm-game-defaults"
 +test "$(cat "$INST_MC_DIR/options.txt")" = 'renderDistance:16'
++# Verify game command, not merely UI label, selects renderer.
++cat > "$sandbox/bin/dn-gl" <<'EOF'
++#!/bin/sh
++[ -z "${DISPLAY+x}" ]
++[ "$XDG_SESSION_TYPE" = wayland ]
++printf '%s|%s\n' "$1" "$2"
++EOF
++chmod +x "$sandbox/bin/dn-gl"
++for renderer in zink virgl gl4es llvmpipe auto invalid; do
++    printf '%s\n' "$renderer" > "$HOME/.local/share/freesm-mobile/renderer"
++    expected="$renderer"
++    [ "$renderer" != invalid ] || expected=zink
++    result=$(DISPLAY=:0 "$HOME/.local/bin/freesm-game" /usr/bin/java)
++    [ "$result" = "$expected|/usr/bin/java" ]
++done
++echo 'PASS game wrapper selects each renderer without X11'
++# Migrate the previous shipped default only.
++printf 'WrapperCommand=env -u DISPLAY XDG_SESSION_TYPE=wayland dn-gl zink\n' > "$HOME/.local/share/freesm-mobile/freesmlauncher.cfg"
++sh "$sandbox/install.sh"
++grep -q "WrapperCommand=$HOME/.local/bin/freesm-game" "$HOME/.local/share/freesm-mobile/freesmlauncher.cfg"
++printf 'WrapperCommand=custom-wrapper\n' > "$HOME/.local/share/freesm-mobile/freesmlauncher.cfg"
++sh "$sandbox/install.sh"
++grep -q 'WrapperCommand=custom-wrapper' "$HOME/.local/share/freesm-mobile/freesmlauncher.cfg"
++echo 'PASS wrapper migration preserves custom user settings'
 +echo 'PASS new-instance performance defaults; existing settings preserved'
 +echo 'PASS install valid release; preserve existing configuration and instances'
 +# Invalid archive must not get extracted.
@@ -891,6 +1879,23 @@ index 0000000..56050cd
 +if sh "$sandbox/install.sh"; then echo 'FAIL corrupt archive was accepted'; exit 1; fi
 +test ! -e "$HOME/freesm-arm64"
 +echo 'PASS corrupted archive refused'
++
++# Network retries are bounded and never retry a generic/signature failure.
++eval "$(sed -n '/^xbps_retry() {$/,/^}$/p' app/src/main/assets/guest/setup.sh)"
++sleep() { :; }
++attempts=0
++xbps-install() { attempts=$((attempts+1)); [ "$attempts" -ge 3 ] && return 0; return 14; }
++xbps_retry -y mesa
++test "$attempts" = 3
++attempts=0
++xbps-install() { attempts=$((attempts+1)); return 22; }
++if xbps_retry -y mesa; then exit 1; else test "$?" = 22; fi
++test "$attempts" = 1
++attempts=0
++xbps-install() { attempts=$((attempts+1)); return 14; }
++if xbps_retry -y mesa; then exit 1; else test "$?" = 14; fi
++test "$attempts" = 3
++echo 'PASS transient retry bounded; permanent failure not retried'
 diff --git a/tools/prepare-upstream-native.sh b/tools/prepare-upstream-native.sh
 new file mode 100755
 index 0000000..2864eca
