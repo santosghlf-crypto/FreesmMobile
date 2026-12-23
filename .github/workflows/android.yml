@@ -23,7 +23,20 @@ jobs:
           git -C src apply ../mobile.patch
       - name: Android SDK
         run: |
-          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;29.0.14206865'
+          sdk="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk/cmdline-tools"
+          curl -fL --retry 2 https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip -o "$RUNNER_TEMP/android-tools.zip"
+          echo "004febf4fc1c08a429c3a8bb9811ce5b48c69652  $RUNNER_TEMP/android-tools.zip" | sha1sum -c -
+          unzip -q "$RUNNER_TEMP/android-tools.zip" -d "$sdk/cmdline-tools"
+          mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$manager" --sdk_root="$sdk" --licenses >/dev/null
+          set -o pipefail
+          "$manager" --sdk_root="$sdk" 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;29.0.14206865'
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "sdk.dir=$sdk" > src/local.properties
       - name: Verified upstream native libraries
         working-directory: src
         run: tools/prepare-upstream-native.sh
@@ -42,8 +55,9 @@ jobs:
           apk=app/build/outputs/apk/play/debug/app-play-debug.apk
           test -f "$apk"
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$apk"
-          "$ANDROID_HOME/build-tools/37.0.0/aapt" dump badging "$apk" | head -10
-          "$ANDROID_HOME/build-tools/37.0.0/aapt" dump badging "$apk" | grep "package: name='app.freesmmobile'"
+          "$ANDROID_HOME/build-tools/37.0.0/aapt" dump badging "$apk" > /tmp/freesm-badging.txt
+          head -10 /tmp/freesm-badging.txt
+          grep "package: name='app.freesmmobile'" /tmp/freesm-badging.txt
           unzip -l "$apk" | grep 'lib/arm64-v8a/libdroidnative.so'
           mkdir -p ../dist
           cp "$apk" ../dist/Freesm-Mobile-0.1-alpha-arm64.apk
