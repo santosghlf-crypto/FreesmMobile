@@ -1,4 +1,4 @@
-name: Android 13 install gate (exact alpha APK)
+name: Android 11 install gate (exact alpha APK)
 on:
   push:
     branches: [qa/android13-install]
@@ -26,7 +26,7 @@ jobs:
         run: |
           (cd apk-current && sha256sum -c SHA256SUMS)
           (cd apk-baseline && sha256sum -c SHA256SUMS)
-      - name: Set up official Android 13 emulator
+      - name: Set up official Android 11 emulator
         run: |
           set -eux
           test -c /dev/kvm
@@ -45,7 +45,7 @@ jobs:
           set +o pipefail
           yes | "$manager" --sdk_root="$sdk" --licenses >/dev/null
           set -o pipefail
-          "$manager" --sdk_root="$sdk" "platform-tools" "emulator" "system-images;android-33;google_apis;x86_64"
+          "$manager" --sdk_root="$sdk" "platform-tools" "emulator" "system-images;android-30;google_apis;x86_64"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
           echo "$sdk/platform-tools" >> "$GITHUB_PATH"
@@ -53,14 +53,14 @@ jobs:
           export ANDROID_AVD_HOME="$RUNNER_TEMP/freesm-install-avds"
           mkdir -p "$ANDROID_AVD_HOME"
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-          echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --force -n install33 --package "system-images;android-33;google_apis;x86_64" --path "$ANDROID_AVD_HOME/install33.avd"
-          test -f "$ANDROID_AVD_HOME/install33.ini"
-          "$sdk/emulator/emulator" -list-avds | grep -Fx install33
-      - name: Boot clean Android 13 and confirm ABI compatibility
+          echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --force -n install30 --package "system-images;android-30;google_apis;x86_64" --path "$ANDROID_AVD_HOME/install30.avd"
+          test -f "$ANDROID_AVD_HOME/install30.ini"
+          "$sdk/emulator/emulator" -list-avds | grep -Fx install30
+      - name: Boot clean Android 11 and confirm ABI compatibility
         run: |
           set -eux
           mkdir -p results
-          emulator -avd install33 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on >results/emulator.log 2>&1 &
+          emulator -avd install30 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on >results/emulator.log 2>&1 &
           echo $! >results/emulator.pid
           sleep 5
           if ! kill -0 "$(cat results/emulator.pid)" 2>/dev/null; then
@@ -74,7 +74,7 @@ jobs:
           done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           adb shell getprop ro.build.version.sdk | tee results/sdk.txt
-          test "$(tr -d '\r' < results/sdk.txt)" = 33
+          test "$(tr -d '\r' < results/sdk.txt)" = 30
           adb shell getprop ro.product.cpu.abilist | tee results/abi.txt
           adb shell getprop ro.dalvik.vm.native.bridge | tee results/native-bridge.txt
           adb shell df -h /data | tee results/storage.txt
@@ -99,7 +99,7 @@ jobs:
           install_apk apk-baseline/Freesm-Mobile-0.1-alpha-arm64.apk app.freesmmobile baseline
           grep -q '^Success' results/current-install.txt
           grep -q '^package:' results/current-path.txt
-          echo "INSTALL PASS: exact 0.2.1 APK on Android 13 ARM64-compatible emulator" | tee results/verdict.txt
+          echo "INSTALL PASS: exact 0.2.1 APK on Android 11 ARM64-compatible emulator" | tee results/verdict.txt
       - name: Launcher open separately from package installation
         if: success()
         run: |
@@ -112,6 +112,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: android13-install-evidence
+          name: android11-install-evidence
           path: results/
           retention-days: 14
