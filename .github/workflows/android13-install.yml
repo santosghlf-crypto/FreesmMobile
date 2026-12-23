@@ -1,0 +1,107 @@
+name: Android 13 install gate (exact alpha APK)
+on:
+  push:
+    branches: [qa/android13-install]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Freesm-Mobile-0.2.1-alpha-arm64
+          run-id: 51371003284
+          github-token: ${{ github.token }}
+          path: apk-current
+      - uses: actions/download-artifact@v4
+        with:
+          name: Freesm-Mobile-0.1-alpha-arm64
+          run-id: 51282721833
+          github-token: ${{ github.token }}
+          path: apk-baseline
+      - name: Verify exact distributed APK hashes
+        run: |
+          (cd apk-current && sha256sum -c SHA256SUMS)
+          (cd apk-baseline && sha256sum -c SHA256SUMS)
+      - name: Set up official Android 13 emulator
+        run: |
+          set -eux
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdk="${ANDROID_HOME:-$RUNNER_TEMP/android-sdk}"
+          if [ ! -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]; then
+            sdk="$RUNNER_TEMP/android-sdk"
+            mkdir -p "$sdk/cmdline-tools"
+            curl -fL --retry 2 https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip -o "$RUNNER_TEMP/android-tools.zip"
+            echo "004febf4fc1c08a429c3a8bb9811ce5b48c69652  $RUNNER_TEMP/android-tools.zip" | sha1sum -c -
+            unzip -q "$RUNNER_TEMP/android-tools.zip" -d "$sdk/cmdline-tools"
+            mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
+          fi
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$manager" --sdk_root="$sdk" --licenses >/dev/null
+          set -o pipefail
+          "$manager" --sdk_root="$sdk" "platform-tools" "emulator" "system-images;android-33;google_apis;x86_64"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --force -n install33 --package "system-images;android-33;google_apis;x86_64"
+      - name: Boot clean Android 13 and confirm ABI compatibility
+        run: |
+          set -eux
+          mkdir -p results
+          emulator -avd install33 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on >results/emulator.log 2>&1 &
+          echo $! >results/emulator.pid
+          timeout 240 adb wait-for-device
+          for i in $(seq 1 120); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell getprop ro.build.version.sdk | tee results/sdk.txt
+          test "$(tr -d '\r' < results/sdk.txt)" = 33
+          adb shell getprop ro.product.cpu.abilist | tee results/abi.txt
+          adb shell getprop ro.dalvik.vm.native.bridge | tee results/native-bridge.txt
+          adb shell df -h /data | tee results/storage.txt
+          if ! grep -q 'arm64-v8a' results/abi.txt; then
+            echo "INCONCLUSIVE: emulator lacks ARM64 compatibility, no install verdict" | tee results/verdict.txt
+            exit 2
+          fi
+      - name: Install exact APKs with Android Package Manager
+        run: |
+          set -u
+          install_apk() {
+            local apk="$1" package="$2" tag="$3"
+            adb logcat -c
+            timeout 180 adb install --no-streaming "$apk" >"results/$tag-install.txt" 2>&1
+            local rc=$?
+            cat "results/$tag-install.txt"
+            echo "exit=$rc" | tee "results/$tag-exit.txt"
+            adb shell pm path "$package" | tee "results/$tag-path.txt"
+            adb logcat -d -v brief -s PackageManager PackageManagerService PackageInstaller PackageInstallerSession installd dex2oat AndroidRuntime >"results/$tag-package.log" || true
+          }
+          install_apk apk-current/Freesm-Mobile-0.2.1-alpha-arm64.apk app.freesmmobile.alpha02 current
+          install_apk apk-baseline/Freesm-Mobile-0.1-alpha-arm64.apk app.freesmmobile baseline
+          grep -q '^Success' results/current-install.txt
+          grep -q '^package:' results/current-path.txt
+          echo "INSTALL PASS: exact 0.2.1 APK on Android 13 ARM64-compatible emulator" | tee results/verdict.txt
+      - name: Launcher open separately from package installation
+        if: success()
+        run: |
+          adb logcat -c
+          timeout 30 adb shell am start -W -n app.freesmmobile.alpha02/app.droidnative.MainActivity | tee results/launch.txt
+          sleep 5
+          adb shell pidof app.freesmmobile.alpha02 | tee results/pid.txt
+          adb logcat -d -v brief -s AndroidRuntime ActivityTaskManager >results/launch.log
+      - name: Capture diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android13-install-evidence
+          path: results/
+          retention-days: 14
