@@ -1,0 +1,918 @@
+diff --git a/.gitignore b/.gitignore
+index 7bbcef8..e8ec7f4 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -27,3 +27,5 @@ CODEX.md
+ .opencode/
+ # If I missed any, lmk
+ __pycache__/
++
++.gradle-local/
+diff --git a/MOBILE.md b/MOBILE.md
+new file mode 100644
+index 0000000..78b1a9e
+--- /dev/null
++++ b/MOBILE.md
+@@ -0,0 +1,62 @@
++# Freesm Mobile — integração Android experimental (0.1-alpha)
++
++Fork não oficial de DroidNative beta-0.1
++(`fa591010d6e33adbf5a79178b874fd4abdc58931`) para Minecraft Java ARM64.
++Freesm Launcher 3.0.0 original é baixado, não modificado, com SHA-256 fixado.
++O APK tem ID separado `app.freesmmobile`; não substitui DroidNative nem outro
++launcher e não importa/apaga mundos ou credenciais automaticamente.
++
++## Alterações
++- Instalação automática no Linux Void ARM64: OpenJDK 21, GLFW 3.4 do sistema,
++  Freesm portable de origem oficial, Zink/Turnip e Wayland.
++- Instâncias novas recebem preset leve: 6 chunks, simulação 5, VSync desligado, limite 120 FPS. Configurações existentes nunca sobrescritas.
++- Perfil inicial Freesm configurado para Java 21 e GLFW nativo, wrapper para
++  Wayland sem DISPLAY X11. Reinstalação não sobrescreve configuração/instâncias.
++- Tela inicial dedicada a Minecraft; 50%, 75%, 100% de resolução de janela do
++  jogo. Interface Qt mantém resolução nativa. A resolução efetiva depende do
++  tamanho da janela do Android.
++- Janela Java pede maior refresh rate físico disponível e mantém tela ligada
++  enquanto aberta. Android decide a taxa efetiva; não altera overclock,
++  temperatura, governador ou aceleração fora das opções existentes.
++- Gamepad convertido para teclado/mouse Wayland diretamente em Android, somente
++  na janela Java do Freesm. Sem root, sem precisar expor /dev/input ao Linux.
++  Analógico esquerdo WASD, direito mira/mouse, A espaço (ou clique no menu), B/Start Esc, X E,
++  Y Q, L3 Ctrl, R3 Shift, Select F5, L1/R1 roda, L2/R2 mouse direito/esquerdo.
++  A velocidade de mira usa delta de tempo e zona morta; perda do foco e
++  desconexão liberam teclas/gatilhos. Não equivale a passthrough SDL analógico.
++- Ferramentas e opção de layout touch herdadas do DroidNative foram mantidas.
++
++## Build
++Dependências de SDK/Gradle conforme README upstream. Apenas ARM64.
++O compilador nativo original continua como opção padrão:
++```sh
++native-host/build.sh arm64-v8a
++./gradlew :app:testPlayDebugUnitTest :app:assemblePlayDebug
++```
++
++Alternativamente, os componentes C **inalterados** da versão upstream podem
++ser reutilizados, com hash do APK upstream verificado:
++```sh
++tools/prepare-upstream-native.sh
++./gradlew -PusePrebuiltNative=true :app:testPlayDebugUnitTest :app:assemblePlayDebug
++```
++O primeiro build instala o ambiente Linux pela internet, requer espaço para
++Void, Java, launcher e arquivos do Minecraft. Não há instalação de arquivos
++de jogo fora do mecanismo do launcher.
++
++## Validação
++- `tests/mobile/test-installer.sh ARCHIVE_ARM64.tar.gz`: confere instalação
++  do arquivo real, a configuração, idempotência e recusa de arquivo corrompido
++  com caminhos de Java/GLFW substituídos por fixtures.
++- `MinecraftGamepadTest`: testa normalização dos eixos e zona morta.
++- Necessário executar em um telefone ARM64 real: instalação, janela Java,
++  identificação do controlador, botões, eixos, gatilhos, liberação ao desconectar,
++  funcionamento em 50/75/100%, registro de FPS e estabilidade com o modpack.
++  Não há garantia de 90 FPS; ganho só pode ser quantificado nesse teste.
++
++## Créditos e licença
++DroidNative e seu código correspondente, preservados neste fork, têm licença
++GPL-3.0-or-later (COPYING). Veja README original para os demais componentes e
++respectivas licenças. FreesmLauncher (GPL-3.0) é obtido diretamente do projeto:
++https://github.com/FreesmTeam/FreesmLauncher/tree/3.0.0
++Não há código extraído de Mojo ou DroidDeck nesta primeira versão.
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index bcca064..1eee936 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -81,7 +81,7 @@ val extraXbpsKey = tasks.register<ExtraXbpsKey>("extraXbpsKey") {
+ }
+ 
+ val generateLauncherIcons = tasks.register<GenerateLauncherIcons>("generateLauncherIcons") {
+-    logo.set(rootProject.layout.projectDirectory.file("docs/droidnativelogo.png"))
++    logo.set(rootProject.layout.projectDirectory.file("docs/freesm-mobile-logo.png"))
+     outputDir.set(layout.buildDirectory.dir("generated/launcherIcons"))
+ }
+ 
+@@ -99,21 +99,23 @@ val releaseKeys = rootProject.file("keystore.properties").takeIf { it.isFile }?.
+     Properties().apply { f.inputStream().use { load(it) } }
+ }
+ 
++val usePrebuiltNative = providers.gradleProperty("usePrebuiltNative").orNull == "true"
++
+ android {
+     namespace = "app.droidnative"
+     compileSdk = 37
+     ndkVersion = "29.0.14206865"
+ 
+     defaultConfig {
+-        applicationId = "app.droidnative"
++        applicationId = "app.freesmmobile"
+         versionCode = 1
+-        versionName = "0.1-beta"
++        versionName = "0.1-alpha"
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+         buildConfigField("String", "XBPS_REPO", "\"$xbpsRepo\"")
+         ndk {
+-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
++            abiFilters += listOf("arm64-v8a")
+         }
+-        externalNativeBuild {
++        if (!usePrebuiltNative) externalNativeBuild {
+             cmake {
+                 arguments += listOf("-DANDROID_STL=none")
+             }
+@@ -153,7 +155,7 @@ android {
+         }
+     }
+ 
+-    externalNativeBuild {
++    if (!usePrebuiltNative) externalNativeBuild {
+         cmake {
+             path = file("src/main/cpp/CMakeLists.txt")
+             version = "4.1.2"
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 4ffd2e6..0455670 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -110,7 +110,7 @@
+             <intent-filter>
+                 <action android:name="android.intent.action.VIEW" />
+                 <category android:name="android.intent.category.DEFAULT" />
+-                <data android:scheme="droidnative" android:host="app" />
++                <data android:scheme="freesmmobile" android:host="app" />
+             </intent-filter>
+         </activity>
+ 
+@@ -131,7 +131,7 @@
+             android:label="@string/desktop_label"
+             android:launchMode="singleTask"
+             android:resizeableActivity="true"
+-            android:taskAffinity="app.droidnative.desktop"
++            android:taskAffinity="${applicationId}.desktop"
+             android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+             android:windowSoftInputMode="adjustResize|stateAlwaysHidden" />
+ 
+diff --git a/app/src/main/assets/guest/freesm-install.sh b/app/src/main/assets/guest/freesm-install.sh
+new file mode 100644
+index 0000000..f19a354
+--- /dev/null
++++ b/app/src/main/assets/guest/freesm-install.sh
+@@ -0,0 +1,82 @@
++#!/bin/sh
++# Unofficial mobile integration for Freesm Launcher 3.0.0. Installs once.
++set -eu
++umask 022
++BASE="$HOME/freesm-arm64"
++DATA="$HOME/.local/share/freesm-mobile"
++URL=https://github.com/FreesmTeam/FreesmLauncher/releases/download/3.0.0/FreesmLauncher-Linux-aarch64-Qt6-Portable-3.0.0.tar.gz
++SHA=632dbcf38ddbf17bf79f19e7b2790fbb852e510524d74da1e4a0ad659b6c48b7
++JAVA=/usr/lib/jvm/openjdk21/bin/java
++GLFW=/usr/lib/libglfw.so.3
++[ -x "$JAVA" ] || { echo "Java 21 unavailable" >&2; exit 1; }
++[ -e "$GLFW" ] || { echo "System GLFW unavailable" >&2; exit 1; }
++mkdir -p "$DATA" "$HOME/.local/bin" "$HOME/.local/share/applications"
++if [ ! -x "$BASE/FreesmLauncher" ]; then
++    [ ! -e "$BASE" ] || { echo "Unexpected existing launcher directory; refusing overwrite" >&2; exit 1; }
++    tmp=$(mktemp -d "$HOME/.freesm-install.XXXXXX")
++    trap 'rm -rf "$tmp"' EXIT HUP INT TERM
++    curl -fL --retry 2 --connect-timeout 30 "$URL" -o "$tmp/archive.tar.gz"
++    printf '%s  %s\n' "$SHA" "$tmp/archive.tar.gz" | sha256sum -c -
++    mkdir "$tmp/content"
++    tar -xzf "$tmp/archive.tar.gz" -C "$tmp/content"
++    [ -x "$tmp/content/FreesmLauncher" ]
++    rm -f "$tmp/content/portable.txt"
++    mv "$tmp/content" "$BASE"
++fi
++# Seed only a fresh profile. Never overwrite user settings, accounts or worlds.
++if [ ! -e "$DATA/freesmlauncher.cfg" ]; then
++    cat > "$DATA/freesmlauncher.cfg" <<EOF
++[General]
++ConfigVersion=1.3
++JavaPath=$JAVA
++LastHostname=droidnative
++IgnoreJavaWizard=true
++AutomaticJavaSwitch=false
++AutomaticJavaDownload=false
++UserAskedAboutAutomaticJavaDownload=true
++UseNativeGLFW=true
++CustomGLFWPath=$GLFW
++WrapperCommand=env -u DISPLAY XDG_SESSION_TYPE=wayland dn-gl zink
++PreLaunchCommand=$HOME/.local/bin/freesm-game-defaults
++MinMemAlloc=512
++MaxMemAlloc=3072
++UseZink=false
++EOF
++fi
++cat > "$HOME/.local/bin/freesm-mobile" <<'EOF'
++#!/bin/sh
++set -eu
++cd "$HOME/freesm-arm64"
++exec env XDG_SESSION_TYPE=wayland QT_QPA_PLATFORM=wayland dn-gl zink ./FreesmLauncher -d "$HOME/.local/share/freesm-mobile" "$@"
++EOF
++chmod 755 "$HOME/.local/bin/freesm-mobile"
++cat > "$HOME/.local/bin/freesm-game-defaults" <<'EOF'
++#!/bin/sh
++# New instances only. Never touch existing game options or mod configs.
++set -eu
++[ -n "${INST_MC_DIR:-}" ] && [ -d "$INST_MC_DIR" ] || exit 0
++[ ! -e "$INST_MC_DIR/options.txt" ] || exit 0
++(
++set -C
++cat > "$INST_MC_DIR/options.txt" <<'OPTIONS'
++enableVsync:false
++maxFps:120
++renderDistance:6
++simulationDistance:5
++graphicsMode:0
++particles:1
++biomeBlendRadius:0
++mipmapLevels:2
++OPTIONS
++) || echo "Mobile defaults skipped; options already present"
++EOF
++chmod 755 "$HOME/.local/bin/freesm-game-defaults"
++cat > "$HOME/.local/share/applications/freesm-mobile.desktop" <<'EOF'
++[Desktop Entry]
++Type=Application
++Name=Freesm Launcher
++Comment=Native ARM64 Minecraft Java
++Exec=/home/user/.local/bin/freesm-mobile
++Terminal=false
++Categories=Game;
++EOF
+diff --git a/app/src/main/assets/guest/setup-user.sh b/app/src/main/assets/guest/setup-user.sh
+index 0745094..20a6b9d 100644
+--- a/app/src/main/assets/guest/setup-user.sh
++++ b/app/src/main/assets/guest/setup-user.sh
+@@ -28,4 +28,9 @@ if command -v flatpak >/dev/null; then
+     global="$HOME/.local/share/flatpak/overrides/global"
+     if [ -f "$global" ]; then sed -i '/^PULSE_LATENCY_MSEC=/d' "$global"; fi
+ fi
++if [ "$ARCH" = aarch64 ]; then
++    echo "[setup-steps] 1"
++    log "installing Freesm Launcher ARM64 (verified archive)"
++    /usr/libexec/droidnative/freesm-install.sh
++fi
+ echo "[setup-end]"
+diff --git a/app/src/main/assets/guest/setup.sh b/app/src/main/assets/guest/setup.sh
+index bbc39a3..4d11d3f 100644
+--- a/app/src/main/assets/guest/setup.sh
++++ b/app/src/main/assets/guest/setup.sh
+@@ -22,7 +22,7 @@ PKGS="vulkan-loader mesa-dri mesa-vulkan-lavapipe Vulkan-Tools mesa-demos
+ # box64/box86 run x86 programs through proot's binfmt emulation (AppImages,
+ # Steam). 32-bit ARM has no Flathub builds.
+ case "$ARCH" in
+-    aarch64) PKGS="$PKGS mesa-turnip-kgsl droidnative-tools gl4es flatpak droidnative-flatpak-gl box64" ;;
++    aarch64) PKGS="$PKGS mesa-turnip-kgsl droidnative-tools gl4es curl openjdk21-jre glfw" ;;
+     armv7l) PKGS="$PKGS mesa-turnip-kgsl droidnative-tools gl4es box86" ;;
+     x86_64) PKGS="$PKGS droidnative-tools gl4es flatpak" ;;
+     i686) PKGS="$PKGS droidnative-tools gl4es" ;;
+diff --git a/app/src/main/kotlin/app/droidnative/apps/Shortcuts.kt b/app/src/main/kotlin/app/droidnative/apps/Shortcuts.kt
+index 2a1f94a..37c76a4 100644
+--- a/app/src/main/kotlin/app/droidnative/apps/Shortcuts.kt
++++ b/app/src/main/kotlin/app/droidnative/apps/Shortcuts.kt
+@@ -13,10 +13,10 @@ import app.droidnative.R
+ 
+ /**
+  * Home screen shortcuts for Linux applications. They open
+- * droidnative://app/<desktop entry id> in [LaunchActivity].
++ * freesmmobile://app/<desktop entry id> in [LaunchActivity].
+  */
+ object Shortcuts {
+-    const val SCHEME = "droidnative"
++    const val SCHEME = "freesmmobile"
+     const val HOST_APP = "app"
+ 
+     fun uri(entry: DesktopEntry): Uri = Uri.Builder().scheme(SCHEME).authority(HOST_APP)
+diff --git a/app/src/main/kotlin/app/droidnative/apps/WindowSettings.kt b/app/src/main/kotlin/app/droidnative/apps/WindowSettings.kt
+index 0d31b92..53efbcc 100644
+--- a/app/src/main/kotlin/app/droidnative/apps/WindowSettings.kt
++++ b/app/src/main/kotlin/app/droidnative/apps/WindowSettings.kt
+@@ -20,23 +20,30 @@ data class WindowSettings(
+     val rotation: Rotation,
+     val autoKeyboard: Boolean = true,
+     val overlay: String? = null,
++    val minecraft: Boolean = false,
+ ) {
+     companion object {
+         /** Settings that apply to a window of client process [pid]. */
+-        fun forClient(context: Context, pid: Int): WindowSettings {
++        fun forClient(context: Context, pid: Int, title: String = ""): WindowSettings {
+             val prefs = Prefs(context)
+             val store = AppSettingsStore(context)
+             val app = resolveApp(context, pid)?.let { store.get(it) to it }
+             val s = app?.first ?: AppSettings()
+             val short = shortSide(context)
+-            val res = s.resolution ?: prefs.resolution
++            val minecraft = isMinecraftWindow(app?.second, programOf(pid), title)
++            val res = when {
++                minecraft -> store.get("freesm-mobile").resolution ?: "50%"
++                app?.second == "freesm-mobile" -> null
++                else -> s.resolution ?: prefs.resolution
++            }
+             return WindowSettings(
+                 appId = app?.second,
+                 renderFactor = res?.let { Resolution.factor(it, short) } ?: 1f,
+-                mouseMode = s.mouseMode ?: prefs.mouseMode,
+-                rotation = s.rotation ?: Rotation.AUTO,
++                mouseMode = if (minecraft) MouseMode.TOUCHPAD else s.mouseMode ?: prefs.mouseMode,
++                rotation = if (minecraft) Rotation.LANDSCAPE else s.rotation ?: Rotation.AUTO,
+                 autoKeyboard = s.autoKeyboard,
+                 overlay = s.overlay,
++                minecraft = minecraft,
+             )
+         }
+ 
+@@ -123,3 +130,8 @@ object AppLaunches {
+         }
+     }
+ }
++
++/** Fallback for game windows whose PRoot parent chain is not visible. */
++internal fun isMinecraftWindow(appId: String?, program: String?, title: String): Boolean =
++    (appId == "freesm-mobile" && (program == "java" || title.startsWith("Minecraft", ignoreCase = true))) ||
++        (program == "java" && title.startsWith("Minecraft", ignoreCase = true))
+diff --git a/app/src/main/kotlin/app/droidnative/display/MinecraftGamepad.kt b/app/src/main/kotlin/app/droidnative/display/MinecraftGamepad.kt
+new file mode 100644
+index 0000000..2083520
+--- /dev/null
++++ b/app/src/main/kotlin/app/droidnative/display/MinecraftGamepad.kt
+@@ -0,0 +1,162 @@
++package app.droidnative.display
++
++import android.os.SystemClock
++import android.view.Choreographer
++import android.view.InputDevice
++import android.view.KeyEvent
++import android.view.MotionEvent
++import android.view.View
++import kotlin.math.abs
++import kotlin.math.sign
++
++/** Translate Android gamepad input directly into Minecraft's keyboard/mouse
++ * through the existing Wayland seat. No root, evdev access, mod or input injection.
++ * Only attached to Minecraft's Java window, never desktop apps. */
++internal class MinecraftGamepad(
++    private val compositor: Compositor,
++    private val id: Int,
++    private val view: View,
++    private val scale: () -> Float,
++    private val locked: () -> Boolean,
++) : Choreographer.FrameCallback {
++    private val held = mutableSetOf<Int>()
++    private val keySources = mutableMapOf<Int, MutableSet<Int>>()
++    private val mouseSources = mutableMapOf<Int, MutableSet<Int>>()
++    private var activeDevice = -1
++    private var rx = 0f
++    private var ry = 0f
++    private var px = -1f
++    private var py = -1f
++    private var framePending = false
++    private var lastFrame = 0L
++
++    fun key(event: KeyEvent): Boolean {
++        if (!event.isFromSource(InputDevice.SOURCE_GAMEPAD) &&
++            !event.isFromSource(InputDevice.SOURCE_JOYSTICK)) return false
++        if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
++        device(event.deviceId)
++        val down = event.action == KeyEvent.ACTION_DOWN
++        val t = event.eventTime.toInt()
++        when (event.keyCode) {
++            KeyEvent.KEYCODE_BUTTON_A -> {
++                // Jump while captured; click menus. Release both on up
++                // because opening a screen can change capture mid-press.
++                if (down) {
++                    if (locked()) setKey(57, true, t, event.keyCode)
++                    else setMouse(0x110, 3, true, t)
++                } else {
++                    setKey(57, false, t, event.keyCode)
++                    setMouse(0x110, 3, false, t)
++                }
++            }
++            KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_START -> setKey(1, down, t, event.keyCode) // escape
++            KeyEvent.KEYCODE_BUTTON_X -> setKey(18, down, t, event.keyCode) // inventory
++            KeyEvent.KEYCODE_BUTTON_Y -> setKey(16, down, t, event.keyCode) // drop
++            KeyEvent.KEYCODE_BUTTON_THUMBL -> setKey(29, down, t, event.keyCode) // sprint
++            KeyEvent.KEYCODE_BUTTON_THUMBR -> setKey(42, down, t, event.keyCode) // sneak
++            KeyEvent.KEYCODE_BUTTON_SELECT -> setKey(63, down, t, event.keyCode) // F5
++            KeyEvent.KEYCODE_BUTTON_L1 -> if (down && event.repeatCount == 0) compositor.pointerWheel(id, 0, -1, t)
++            KeyEvent.KEYCODE_BUTTON_R1 -> if (down && event.repeatCount == 0) compositor.pointerWheel(id, 0, 1, t)
++            KeyEvent.KEYCODE_BUTTON_L2 -> setMouse(0x111, 1, down, t) // use
++            KeyEvent.KEYCODE_BUTTON_R2 -> setMouse(0x110, 1, down, t) // attack
++            KeyEvent.KEYCODE_DPAD_UP -> setKey(17, down, t, event.keyCode)
++            KeyEvent.KEYCODE_DPAD_DOWN -> setKey(31, down, t, event.keyCode)
++            KeyEvent.KEYCODE_DPAD_LEFT -> setKey(30, down, t, event.keyCode)
++            KeyEvent.KEYCODE_DPAD_RIGHT -> setKey(32, down, t, event.keyCode)
++            else -> return false
++        }
++        return true
++    }
++
++    fun motion(event: MotionEvent): Boolean {
++        if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.actionMasked != MotionEvent.ACTION_MOVE) return false
++        device(event.deviceId)
++        val now = event.eventTime.toInt()
++        val x = axis(event, MotionEvent.AXIS_X)
++        val y = axis(event, MotionEvent.AXIS_Y)
++        setKey(30, x < -0.32f || event.getAxisValue(MotionEvent.AXIS_HAT_X) < -0.5f, now)
++        setKey(32, x > 0.32f || event.getAxisValue(MotionEvent.AXIS_HAT_X) > 0.5f, now)
++        setKey(17, y < -0.32f || event.getAxisValue(MotionEvent.AXIS_HAT_Y) < -0.5f, now)
++        setKey(31, y > 0.32f || event.getAxisValue(MotionEvent.AXIS_HAT_Y) > 0.5f, now)
++        rx = axis(event, if (hasAxis(event, MotionEvent.AXIS_Z)) MotionEvent.AXIS_Z else MotionEvent.AXIS_RX)
++        ry = axis(event, if (hasAxis(event, MotionEvent.AXIS_RZ)) MotionEvent.AXIS_RZ else MotionEvent.AXIS_RY)
++        setMouse(0x111, 2, maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE)) > 0.25f, now)
++        setMouse(0x110, 2, maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS)) > 0.25f, now)
++        if (!framePending && (rx != 0f || ry != 0f)) {
++            lastFrame = 0
++            framePending = true
++            Choreographer.getInstance().postFrameCallback(this)
++        }
++        return true
++    }
++
++    override fun doFrame(frameTimeNanos: Long) {
++        framePending = false
++        if (!view.hasWindowFocus() || !view.isAttachedToWindow) { release(); return }
++        if (rx == 0f && ry == 0f) return
++        val dt = if (lastFrame == 0L) 1f / 60f else ((frameTimeNanos - lastFrame) / 1_000_000_000f).coerceIn(0f, 0.05f)
++        lastFrame = frameTimeNanos
++        // Time-based motion rather than per-event movement: same aim speed at 60 and 120 Hz.
++        val dx = rx * abs(rx) * 1250f * dt
++        val dy = ry * abs(ry) * 1250f * dt
++        val t = SystemClock.uptimeMillis().toInt()
++        if (locked()) {
++            compositor.pointerRelative(id, dx * scale(), dy * scale(), t)
++            px = -1f; py = -1f
++        } else {
++            if (px < 0f) { px = view.width / 2f; py = view.height / 2f }
++            px = (px + dx).coerceIn(0f, (view.width - 1f).coerceAtLeast(0f))
++            py = (py + dy).coerceIn(0f, (view.height - 1f).coerceAtLeast(0f))
++            compositor.pointerMotion(id, px * scale(), py * scale(), t)
++        }
++        framePending = true
++        Choreographer.getInstance().postFrameCallback(this)
++    }
++
++    private fun device(id: Int) {
++        if (activeDevice != id) { release(); activeDevice = id }
++    }
++    private fun hasAxis(e: MotionEvent, a: Int) = e.device?.getMotionRange(a, e.source) != null
++    private fun axis(e: MotionEvent, a: Int): Float {
++        val dead = maxOf(0.18f, e.device?.getMotionRange(a, e.source)?.flat ?: 0f).coerceAtMost(0.9f)
++        return normalizedAxis(e.getAxisValue(a), dead)
++    }
++
++    private fun setKey(code: Int, down: Boolean, t: Int, source: Int = 0) {
++        val sources = keySources.getOrPut(code) { mutableSetOf() }
++        val was = sources.isNotEmpty()
++        if (down) sources.add(source) else sources.remove(source)
++        val pressed = sources.isNotEmpty()
++        if (was == pressed) return
++        if (pressed) held.add(code) else held.remove(code)
++        val mods = (if (42 in held) 1 else 0) or (if (29 in held) 4 else 0)
++        compositor.key(id, code, pressed, mods, 0, t)
++    }
++    private fun setMouse(code: Int, source: Int, down: Boolean, t: Int) {
++        val sources = mouseSources.getOrPut(code) { mutableSetOf() }
++        val was = sources.isNotEmpty()
++        if (down) sources.add(source) else sources.remove(source)
++        if (was != sources.isNotEmpty()) compositor.pointerButton(id, code, !was, t)
++    }
++    fun deviceDisconnected(deviceId: Int) { if (activeDevice == deviceId) release() }
++    fun release() {
++        if (framePending) Choreographer.getInstance().removeFrameCallback(this)
++        framePending = false; rx = 0f; ry = 0f; lastFrame = 0L; px = -1f; py = -1f
++        val time = SystemClock.uptimeMillis().toInt()
++        held.toList().forEach { code ->
++            keySources[code]?.toList()?.forEach { source -> setKey(code, false, time, source) }
++        }
++        keySources.clear()
++        mouseSources.forEach { (code, sources) ->
++            if (sources.isNotEmpty()) compositor.pointerButton(id, code, false, time)
++        }
++        mouseSources.clear()
++        activeDevice = -1
++    }
++}
++
++internal fun normalizedAxis(value: Float, deadZone: Float): Float {
++    val d = deadZone.coerceIn(0f, 0.9f)
++    if (!value.isFinite() || abs(value) <= d) return 0f
++    return sign(value) * ((abs(value).coerceAtMost(1f) - d) / (1f - d))
++}
+diff --git a/app/src/main/kotlin/app/droidnative/display/WindowActivity.kt b/app/src/main/kotlin/app/droidnative/display/WindowActivity.kt
+index d534775..d72af1f 100644
+--- a/app/src/main/kotlin/app/droidnative/display/WindowActivity.kt
++++ b/app/src/main/kotlin/app/droidnative/display/WindowActivity.kt
+@@ -45,6 +45,8 @@ class WindowActivity : Activity(), SurfaceHolder.Callback, Compositor.Listener {
+     private var renderScale = 1f
+     private lateinit var settings: WindowSettings
+     private lateinit var input: ToplevelInput
++    private var gamepad: MinecraftGamepad? = null
++    private var gamepadListener: android.hardware.input.InputManager.InputDeviceListener? = null
+     // Moved into the desktop (desktop emulation switched on): the program stays
+     @Volatile private var handedOver = false
+ 
+@@ -68,7 +70,7 @@ class WindowActivity : Activity(), SurfaceHolder.Callback, Compositor.Listener {
+             onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { moveTaskToBack(true) }
+ 
+-        settings = WindowSettings.forClient(this, tl.pid)
++        settings = WindowSettings.forClient(this, tl.pid, tl.title)
+         renderScale = settings.renderFactor
+         requestedOrientation = when (settings.rotation) {
+             Rotation.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+@@ -98,6 +100,29 @@ class WindowActivity : Activity(), SurfaceHolder.Callback, Compositor.Listener {
+             (20 * resources.displayMetrics.density).roundToInt()))
+         input = ToplevelInput(compositor!!, toplevelId, view, cursor, settings, { renderScale }) { showKeyboard(it) }
+         input.touch.locked = compositor?.pointerLocked?.contains(toplevelId) == true
++        if (settings.minecraft) {
++            gamepad = MinecraftGamepad(compositor!!, toplevelId, view, { renderScale }) { input.touch.locked }
++            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
++            val listener = object : android.hardware.input.InputManager.InputDeviceListener {
++                override fun onInputDeviceAdded(deviceId: Int) {}
++                override fun onInputDeviceChanged(deviceId: Int) { gamepad?.deviceDisconnected(deviceId) }
++                override fun onInputDeviceRemoved(deviceId: Int) { gamepad?.deviceDisconnected(deviceId) }
++            }
++            gamepadListener = listener
++            getSystemService(android.hardware.input.InputManager::class.java)
++                .registerInputDeviceListener(listener, android.os.Handler(mainLooper))
++            // Request the best refresh rate supported by the current physical mode.
++            // Respect Android's thermal and power policy; this is a hint, not a forced clock.
++            if (Build.VERSION.SDK_INT >= 23) {
++                @Suppress("DEPRECATION")
++                val display = windowManager.defaultDisplay
++                val current = display.mode
++                val best = display.supportedModes.filter {
++                    it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight
++                }.maxByOrNull { it.refreshRate }
++                best?.let { window.attributes = window.attributes.apply { preferredDisplayModeId = it.modeId } }
++            }
++        }
+         // On-screen buttons chosen for this app, drawn over the surface
+         settings.overlay?.let { OverlayStore(this).get(it) }?.let { layout ->
+             val o = OverlayView(this, layout, compositor!!, toplevelId) { toggleKeyboard() }
+@@ -142,6 +167,9 @@ class WindowActivity : Activity(), SurfaceHolder.Callback, Compositor.Listener {
+     }
+ 
+     override fun onDestroy() {
++        gamepad?.release()
++        gamepadListener?.let { getSystemService(android.hardware.input.InputManager::class.java).unregisterInputDeviceListener(it) }
++        gamepadListener = null
+         compositor?.removeListener(this)
+         compositor?.hosted?.remove(toplevelId)
+         // Finishing without the app having closed: the task was removed from
+@@ -179,6 +207,7 @@ class WindowActivity : Activity(), SurfaceHolder.Callback, Compositor.Listener {
+ 
+     override fun onWindowFocusChanged(hasFocus: Boolean) {
+         super.onWindowFocusChanged(hasFocus)
++        if (!hasFocus) gamepad?.release()
+         // The window the user works in decides how new windows open
+         if (hasFocus && ::view.isInitialized) WindowLauncher.noteWindow(this, view)
+         // Pointer capture ends with focus; take it again when coming back
+@@ -241,7 +270,13 @@ class WindowActivity : Activity(), SurfaceHolder.Callback, Compositor.Listener {
+             input.createInputConnection(outAttrs)
+     }
+ 
++    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
++        if (gamepad?.motion(event) == true) return true
++        return super.dispatchGenericMotionEvent(event)
++    }
++
+     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
++        if (gamepad?.key(event) == true) return true
+         if (!::input.isInitialized) return super.dispatchKeyEvent(event)
+         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.device?.isVirtual != false &&
+             !event.isFromSource(android.view.InputDevice.SOURCE_MOUSE)) {
+@@ -257,7 +292,7 @@ class WindowActivity : Activity(), SurfaceHolder.Callback, Compositor.Listener {
+ 
+         fun intent(context: Context, toplevelId: Int): Intent =
+             Intent(context, WindowActivity::class.java)
+-                .setData(Uri.parse("droidnative://toplevel/$toplevelId"))
++                .setData(Uri.parse("freesmmobile://toplevel/$toplevelId"))
+                 .putExtra(EXTRA_TOPLEVEL, toplevelId)
+                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
+     }
+diff --git a/app/src/main/kotlin/app/droidnative/env/GuestSetup.kt b/app/src/main/kotlin/app/droidnative/env/GuestSetup.kt
+index f3a4407..4c756a6 100644
+--- a/app/src/main/kotlin/app/droidnative/env/GuestSetup.kt
++++ b/app/src/main/kotlin/app/droidnative/env/GuestSetup.kt
+@@ -30,7 +30,7 @@ class GuestSetup(
+ 
+     private fun computeSetupId(): String {
+         val md = java.security.MessageDigest.getInstance("SHA-256")
+-        for (asset in listOf("guest/setup.sh", "guest/setup-user.sh")) {
++        for (asset in listOf("guest/setup.sh", "guest/setup-user.sh", "guest/freesm-install.sh")) {
+             try {
+                 context.assets.open(asset).use { md.update(it.readBytes()) }
+             } catch (_: IOException) {
+@@ -64,7 +64,7 @@ class GuestSetup(
+         copyAsset("guest/profile.sh", File(etc, "profile.d/droidnative.sh"))
+         val libexec = File(paths.rootfs, "usr/libexec/droidnative")
+         libexec.mkdirs()
+-        for (script in listOf("setup.sh", "setup-user.sh", "session.sh")) {
++        for (script in listOf("setup.sh", "setup-user.sh", "session.sh", "freesm-install.sh")) {
+             copyAsset("guest/$script", File(libexec, script))
+             File(libexec, script).setExecutable(true)
+         }
+diff --git a/app/src/main/kotlin/app/droidnative/ui/InstallScreen.kt b/app/src/main/kotlin/app/droidnative/ui/InstallScreen.kt
+index ffb033f..e792f41 100644
+--- a/app/src/main/kotlin/app/droidnative/ui/InstallScreen.kt
++++ b/app/src/main/kotlin/app/droidnative/ui/InstallScreen.kt
+@@ -121,7 +121,7 @@ private fun SteamCard(ready: Boolean) {
+             if (installed == true) {
+                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                     Button({
+-                        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("droidnative://app/steam"))
++                        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("freesmmobile://app/steam"))
+                             .setPackage(activity.packageName))
+                     }, Modifier.weight(1f), enabled = !busy) { Text(stringResource(R.string.install_steam_open)) }
+                     OutlinedButton({
+diff --git a/app/src/main/kotlin/app/droidnative/ui/OverviewScreen.kt b/app/src/main/kotlin/app/droidnative/ui/OverviewScreen.kt
+index 45d6242..4116d4c 100644
+--- a/app/src/main/kotlin/app/droidnative/ui/OverviewScreen.kt
++++ b/app/src/main/kotlin/app/droidnative/ui/OverviewScreen.kt
+@@ -17,6 +17,11 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+ import androidx.compose.ui.platform.LocalHapticFeedback
+ import androidx.compose.ui.unit.Dp
+ import app.droidnative.apps.Shortcuts
++import app.droidnative.apps.AppSettingsStore
++import app.droidnative.apps.GlBackend
++import app.droidnative.apps.ChildPolicy
++import app.droidnative.apps.MouseMode
++import app.droidnative.apps.Rotation
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.PaddingValues
+ import androidx.compose.foundation.lazy.LazyColumn
+@@ -124,6 +129,35 @@ fun OverviewScreen() {
+ 
+     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 16.dp)) {
+         item { StatusCard(status, context) }
++        val launcher = listOfNotNull(entries?.firstOrNull { it.entry.id == "freesm-mobile" }).firstOrNull()
++        if (installed && launcher != null) item {
++            val store = AppSettingsStore(context)
++            var profile by remember { mutableStateOf(store.get("freesm-mobile").resolution ?: "50%") }
++            ElevatedCard(Modifier.fillMaxWidth().padding(16.dp)) {
++                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
++                    Text("Minecraft Java", style = MaterialTheme.typography.headlineSmall)
++                    Text("ARM64 • Wayland • Zink/Turnip", color = MaterialTheme.colorScheme.primary)
++                    Text("Renderização do jogo (não altera a resolução do Android)")
++                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++                        for (p in listOf("50%", "75%", "100%")) {
++                            OutlinedButton(onClick = { profile = p }) {
++                                Text(if (profile == p) "✓ $p" else p)
++                            }
++                        }
++                    }
++                    Button(onClick = {
++                        store.put("freesm-mobile", store.get("freesm-mobile").copy(
++                            resolution = profile, backend = GlBackend.ZINK,
++                            children = ChildPolicy.ALL,
++                            mouseMode = MouseMode.TOUCHPAD,
++                            rotation = Rotation.LANDSCAPE))
++                        LaunchActivity.start(context, launcher.entry)
++                    }, modifier = Modifier.fillMaxWidth()) { Text("Abrir Freesm Launcher") }
++                    Text("Gamepad: A pula, B fecha, X inventário, gatilhos atacam/usam, analógicos movem e miram.",
++                        style = MaterialTheme.typography.bodySmall)
++                }
++            }
++        }
+         if (status.state == State.INSTALLING || status.state == State.ERROR) item { InstallLog() }
+         val list = entries
+         if (list != null) {
+@@ -139,7 +173,7 @@ fun OverviewScreen() {
+                         }
+                     })
+             }
+-            val shown = list.filter { it.entry.matches(query) }
++            val shown = list.filter { it.entry.id != "freesm-mobile" && it.entry.matches(query) }
+             if (list.isEmpty() || shown.isEmpty()) item {
+                 Text(stringResource(if (list.isEmpty()) R.string.apps_empty else R.string.apps_no_match),
+                     Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 49391ab..08bfc84 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">DroidNative</string>
++    <string name="app_name">Freesm Mobile</string>
+     <string name="channel_env">Linux environment</string>
+     <string name="channel_windows">Linux windows</string>
+     <string name="window_opened">%1$s opened a window</string>
+@@ -10,8 +10,8 @@
+     <string name="fgs_special_use">Keeps the Linux environment and its services running</string>
+ 
+     <!-- Tabs -->
+-    <string name="tab_overview">Overview</string>
+-    <string name="tab_install">Install</string>
++    <string name="tab_overview">Minecraft</string>
++    <string name="tab_install">Tools</string>
+     <string name="tab_settings">Settings</string>
+     <string name="tab_buttons">Buttons</string>
+     <string name="tab_placeholder">Nothing here yet.</string>
+diff --git a/app/src/test/kotlin/app/droidnative/apps/MinecraftWindowTest.kt b/app/src/test/kotlin/app/droidnative/apps/MinecraftWindowTest.kt
+new file mode 100644
+index 0000000..c696918
+--- /dev/null
++++ b/app/src/test/kotlin/app/droidnative/apps/MinecraftWindowTest.kt
+@@ -0,0 +1,14 @@
++package app.droidnative.apps
++
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class MinecraftWindowTest {
++    @Test fun identifiesActualGameWithoutApplyingGamePolicyToQt() {
++        assertTrue(isMinecraftWindow("freesm-mobile", "java", "Minecraft 1.21.1"))
++        assertTrue(isMinecraftWindow(null, "java", "Minecraft* 1.21.1"))
++        assertFalse(isMinecraftWindow("freesm-mobile", "freesmlauncher", "Freesm Launcher"))
++        assertFalse(isMinecraftWindow(null, "java", "Other app"))
++    }
++}
+diff --git a/app/src/test/kotlin/app/droidnative/display/MinecraftGamepadTest.kt b/app/src/test/kotlin/app/droidnative/display/MinecraftGamepadTest.kt
+new file mode 100644
+index 0000000..21d949d
+--- /dev/null
++++ b/app/src/test/kotlin/app/droidnative/display/MinecraftGamepadTest.kt
+@@ -0,0 +1,19 @@
++package app.droidnative.display
++
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class MinecraftGamepadTest {
++    @Test fun driftIsFiltered() {
++        assertEquals(0f, normalizedAxis(.1f, .18f), .001f)
++        assertEquals(0f, normalizedAxis(-.18f, .18f), .001f)
++    }
++    @Test fun fullDeflectionRemainsFull() {
++        assertEquals(1f, normalizedAxis(1f, .18f), .001f)
++        assertEquals(-1f, normalizedAxis(-1f, .18f), .001f)
++        assertEquals(1f, normalizedAxis(2f, .18f), .001f)
++    }
++    @Test fun badInputNeutral() {
++        assertEquals(0f, normalizedAxis(Float.NaN, .18f), .001f)
++    }
++}
+diff --git a/docs/freesm-mobile-logo.png b/docs/freesm-mobile-logo.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f7174f386d38a15f66360d13e132e8357e8fcdf
+GIT binary patch
+literal 4454
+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
+O5f;r~7FilDJN!>Tn1$^C
+
+literal 0
+HcmV?d00001
+
+diff --git a/tests/mobile/test-installer.sh b/tests/mobile/test-installer.sh
+new file mode 100755
+index 0000000..56050cd
+--- /dev/null
++++ b/tests/mobile/test-installer.sh
+@@ -0,0 +1,53 @@
++#!/bin/bash
++# Runs installer in a disposable home with the exact verified release archive.
++set -euo pipefail
++cd "$(dirname "$0")/../.."
++archive="$(realpath "$1")"
++sandbox=$(mktemp -d)
++trap 'rm -rf "$sandbox"' EXIT
++export HOME="$sandbox/home"
++mkdir -p "$HOME" "$sandbox/bin"
++touch "$sandbox/bin/java" "$sandbox/libglfw.so.3"
++chmod +x "$sandbox/bin/java"
++# Host substitutes only installed runtime paths and the network transport.
++# Actual archive, checksum, extraction, generated configuration remain tested.
++sed "s|JAVA=/usr/lib/jvm/openjdk21/bin/java|JAVA=$sandbox/bin/java|;s|GLFW=/usr/lib/libglfw.so.3|GLFW=$sandbox/libglfw.so.3|" app/src/main/assets/guest/freesm-install.sh > "$sandbox/install.sh"
++export TEST_ARCHIVE="$archive"
++cat >"$sandbox/bin/curl" <<'EOF'
++#!/bin/sh
++while [ "$#" -gt 0 ]; do
++    if [ "$1" = -o ]; then cp "$TEST_ARCHIVE" "$2"; exit; fi
++    shift
++done
++exit 1
++EOF
++chmod +x "$sandbox/bin/curl"
++export PATH="$sandbox/bin:$PATH"
++sh "$sandbox/install.sh"
++test -x "$HOME/freesm-arm64/FreesmLauncher"
++test ! -e "$HOME/freesm-arm64/portable.txt"
++test -x "$HOME/.local/bin/freesm-mobile"
++grep -q 'UseNativeGLFW=true' "$HOME/.local/share/freesm-mobile/freesmlauncher.cfg"
++grep -q 'WrapperCommand=env -u DISPLAY XDG_SESSION_TYPE=wayland dn-gl zink' "$HOME/.local/share/freesm-mobile/freesmlauncher.cfg"
++echo 'CustomSetting=preserve-me' >> "$HOME/.local/share/freesm-mobile/freesmlauncher.cfg"
++mkdir -p "$HOME/.local/share/freesm-mobile/instances/test"
++touch "$HOME/.local/share/freesm-mobile/instances/test/save"
++sh "$sandbox/install.sh"
++grep -q 'CustomSetting=preserve-me' "$HOME/.local/share/freesm-mobile/freesmlauncher.cfg"
++test -f "$HOME/.local/share/freesm-mobile/instances/test/save"
++export INST_MC_DIR="$HOME/.local/share/freesm-mobile/instances/test"
++"$HOME/.local/bin/freesm-game-defaults"
++grep -q 'maxFps:120' "$INST_MC_DIR/options.txt"
++echo 'renderDistance:16' > "$INST_MC_DIR/options.txt"
++"$HOME/.local/bin/freesm-game-defaults"
++test "$(cat "$INST_MC_DIR/options.txt")" = 'renderDistance:16'
++echo 'PASS new-instance performance defaults; existing settings preserved'
++echo 'PASS install valid release; preserve existing configuration and instances'
++# Invalid archive must not get extracted.
++export HOME="$sandbox/corrupt-home"
++mkdir "$HOME"
++printf 'invalid archive' > "$sandbox/invalid"
++export TEST_ARCHIVE="$sandbox/invalid"
++if sh "$sandbox/install.sh"; then echo 'FAIL corrupt archive was accepted'; exit 1; fi
++test ! -e "$HOME/freesm-arm64"
++echo 'PASS corrupted archive refused'
+diff --git a/tools/prepare-upstream-native.sh b/tools/prepare-upstream-native.sh
+new file mode 100755
+index 0000000..2864eca
+--- /dev/null
++++ b/tools/prepare-upstream-native.sh
+@@ -0,0 +1,19 @@
++#!/bin/bash
++# For the unchanged DroidNative native engine only. The default Gradle build
++# still compiles the original C sources. This optional path reuses exact
++# release binaries when cross-build dependencies are unavailable.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++url=https://github.com/DroidNative/DroidNativeApp/releases/download/beta-0.1/app-play-release.apk
++sha=9aebacb738fd576f4ae1da7db0e86c7ea42b3c4cd599e425bd85661c78e87127
++tmp=$(mktemp)
++trap 'rm -f "$tmp"' EXIT
++if [ "$#" -gt 0 ]; then cp "$1" "$tmp"; else curl -fL --retry 2 "$url" -o "$tmp"; fi
++echo "$sha  $tmp" | sha256sum -c -
++dst=app/src/main/jniLibs/arm64-v8a
++mkdir -p "$dst"
++for lib in libdroidnative.so libproot.so libproot-loader.so libproot-loader32.so libvirgl-server.so; do
++    unzip -p "$tmp" "lib/arm64-v8a/$lib" > "$dst/$lib.tmp"
++    test -s "$dst/$lib.tmp"
++    mv "$dst/$lib.tmp" "$dst/$lib"
++done
