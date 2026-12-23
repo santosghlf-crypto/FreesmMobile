@@ -1,0 +1,55 @@
+name: Build Freesm Mobile ARM64
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Checkout pinned upstream and apply mobile changes
+        run: |
+          git clone --depth 1 --branch beta-0.1 https://github.com/DroidNative/DroidNativeApp.git src
+          test "$(git -C src rev-parse HEAD)" = fa591010d6e33adbf5a79178b874fd4abdc58931
+          git -C src apply --check ../mobile.patch
+          git -C src apply ../mobile.patch
+      - name: Android SDK
+        run: |
+          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;29.0.14206865'
+      - name: Verified upstream native libraries
+        working-directory: src
+        run: tools/prepare-upstream-native.sh
+      - name: Test actual Freesm installer
+        working-directory: src
+        run: |
+          curl -fL --retry 2 https://github.com/FreesmTeam/FreesmLauncher/releases/download/3.0.0/FreesmLauncher-Linux-aarch64-Qt6-Portable-3.0.0.tar.gz -o /tmp/freesm-arm64.tar.gz
+          echo '632dbcf38ddbf17bf79f19e7b2790fbb852e510524d74da1e4a0ad659b6c48b7  /tmp/freesm-arm64.tar.gz' | sha256sum -c -
+          tests/mobile/test-installer.sh /tmp/freesm-arm64.tar.gz
+      - name: Unit tests and APK
+        working-directory: src
+        run: ./gradlew --no-daemon -PusePrebuiltNative=true :app:testPlayDebugUnitTest :app:assemblePlayDebug
+      - name: Verify APK signature, package, ARM64
+        working-directory: src
+        run: |
+          apk=app/build/outputs/apk/play/debug/app-play-debug.apk
+          test -f "$apk"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$apk"
+          "$ANDROID_HOME/build-tools/37.0.0/aapt" dump badging "$apk" | head -10
+          "$ANDROID_HOME/build-tools/37.0.0/aapt" dump badging "$apk" | grep "package: name='app.freesmmobile'"
+          unzip -l "$apk" | grep 'lib/arm64-v8a/libdroidnative.so'
+          mkdir -p ../dist
+          cp "$apk" ../dist/Freesm-Mobile-0.1-alpha-arm64.apk
+          (cd ../dist && sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Freesm-Mobile-0.1-alpha-arm64
+          path: dist/
+          retention-days: 14
